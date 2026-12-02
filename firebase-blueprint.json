@@ -1,0 +1,190 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Public-to-couple player profile without PII.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "nickname": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "avatarId": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "color": { "type": "string", "minLength": 4, "maxLength": 20 },
+        "birthday": { "type": "string", "maxLength": 20 },
+        "partnerName": { "type": "string", "maxLength": 40 },
+        "coupleId": { "type": "string", "maxLength": 128 },
+        "totalGames": { "type": "integer" },
+        "totalWins": { "type": "integer" },
+        "unoWins": { "type": "integer" },
+        "ludoWins": { "type": "integer" },
+        "favoriteGame": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "nickname", "avatarId", "color", "totalGames", "totalWins", "createdAt", "updatedAt"]
+    },
+    "UserPrivateInfo": {
+      "title": "UserPrivateInfo",
+      "description": "Strictly owner-only PII document.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 160 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "createdAt"]
+    },
+    "CoupleRoom": {
+      "title": "CoupleRoom",
+      "description": "Private 2-member sanctuary storing shared island, coins, XP, and streak.",
+      "type": "object",
+      "properties": {
+        "coupleId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "memberIds": { "type": "array", "description": "Strictly max 2 UIDs." },
+        "inviteCode": { "type": "string", "minLength": 6, "maxLength": 16, "pattern": "^[A-Z0-9\\-]+$" },
+        "inviteActive": { "type": "boolean" },
+        "islandLevel": { "type": "integer" },
+        "islandXp": { "type": "integer" },
+        "coins": { "type": "integer" },
+        "unlockedDecorations": { "type": "array" },
+        "placedDecorations": { "type": "array" },
+        "streakCount": { "type": "integer" },
+        "bestStreak": { "type": "integer" },
+        "lastActivityDate": { "type": "string", "maxLength": 20 },
+        "totalGames": { "type": "integer" },
+        "totalWins": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["coupleId", "ownerId", "memberIds", "inviteCode", "inviteActive", "islandLevel", "islandXp", "coins", "streakCount", "totalGames", "createdAt", "updatedAt"]
+    },
+    "CoupleInvite": {
+      "title": "CoupleInvite",
+      "description": "Invite lookup keyed by unguessable invite code.",
+      "type": "object",
+      "properties": {
+        "inviteCode": { "type": "string", "minLength": 6, "maxLength": 16, "pattern": "^[A-Z0-9\\-]+$" },
+        "coupleId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerNickname": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["inviteCode", "coupleId", "ownerId", "ownerNickname", "active", "createdAt"]
+    },
+    "PresenceState": {
+      "title": "PresenceState",
+      "description": "Real-time partner connection status inside a couple.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "status": { "type": "string", "enum": ["online", "playing", "away", "offline"] },
+        "currentPage": { "type": "string", "maxLength": 40 },
+        "activeGame": { "type": "string", "maxLength": 40 },
+        "activeRoomId": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "status", "currentPage", "updatedAt"]
+    },
+    "DailyActivity": {
+      "title": "DailyActivity",
+      "description": "Daily question, challenge, and rewards per couple per date.",
+      "type": "object",
+      "properties": {
+        "dateKey": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "questionId": { "type": "string", "maxLength": 40 },
+        "answers": { "type": "object" },
+        "challengeId": { "type": "string", "maxLength": 40 },
+        "challengeProgress": { "type": "integer" },
+        "challengeCompleted": { "type": "boolean" },
+        "rewardClaimedBy": { "type": "array" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["dateKey", "questionId", "answers", "challengeId", "challengeProgress", "challengeCompleted", "rewardClaimedBy", "updatedAt"]
+    },
+    "MatchRecord": {
+      "title": "MatchRecord",
+      "description": "Completed match history record.",
+      "type": "object",
+      "properties": {
+        "matchId": { "type": "string", "maxLength": 128 },
+        "gameId": { "type": "string", "maxLength": 40 },
+        "gameName": { "type": "string", "maxLength": 60 },
+        "winnerUid": { "type": "string", "maxLength": 128 },
+        "winnerName": { "type": "string", "maxLength": 40 },
+        "scores": { "type": "object" },
+        "playedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["matchId", "gameId", "gameName", "winnerUid", "winnerName", "playedAt"]
+    },
+    "GameRoom": {
+      "title": "GameRoom",
+      "description": "Active multiplayer game room synchronized between two couple members.",
+      "type": "object",
+      "properties": {
+        "roomId": { "type": "string", "minLength": 4, "maxLength": 128 },
+        "coupleId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "gameId": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "hostUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "allowedUids": { "type": "array" },
+        "playerIds": { "type": "array" },
+        "status": { "type": "string", "enum": ["waiting", "playing", "finished"] },
+        "currentTurnUid": { "type": "string", "maxLength": 128 },
+        "winnerUid": { "type": "string", "maxLength": 128 },
+        "gameState": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["roomId", "coupleId", "gameId", "hostUid", "allowedUids", "playerIds", "status", "gameState", "createdAt", "updatedAt"]
+    },
+    "PrivatePlayerHand": {
+      "title": "PrivatePlayerHand",
+      "description": "Private card hand readable ONLY by the owning player.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "cards": { "type": "array" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "cards", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "User profile readable by the owner and their verified couple partner."
+    },
+    "/users/{userId}/private/info": {
+      "schema": { "$ref": "#/entities/UserPrivateInfo" },
+      "description": "Private PII (email) readable/writable strictly by the owner."
+    },
+    "/invites/{inviteCode}": {
+      "schema": { "$ref": "#/entities/CoupleInvite" },
+      "description": "Invite lookup document by exact unguessable code; no listing allowed."
+    },
+    "/couples/{coupleId}": {
+      "schema": { "$ref": "#/entities/CoupleRoom" },
+      "description": "Two-member couple sanctuary storing shared island, streak, and coins."
+    },
+    "/couples/{coupleId}/presence/{userId}": {
+      "schema": { "$ref": "#/entities/PresenceState" },
+      "description": "Online/playing presence status for couple members."
+    },
+    "/couples/{coupleId}/daily/{dateKey}": {
+      "schema": { "$ref": "#/entities/DailyActivity" },
+      "description": "Daily Together questions, challenges, and rewards."
+    },
+    "/couples/{coupleId}/matches/{matchId}": {
+      "schema": { "$ref": "#/entities/MatchRecord" },
+      "description": "Shared match history records."
+    },
+    "/rooms/{roomId}": {
+      "schema": { "$ref": "#/entities/GameRoom" },
+      "description": "Active multiplayer game room."
+    },
+    "/rooms/{roomId}/hands/{playerUid}": {
+      "schema": { "$ref": "#/entities/PrivatePlayerHand" },
+      "description": "Private UNO hand readable strictly by playerUid."
+    }
+  }
+}

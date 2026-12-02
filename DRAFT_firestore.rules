@@ -1,0 +1,419 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Health check document for SDK connectivity verification
+    match /test/connection {
+      allow get: if isSignedIn();
+    }
+
+    // Shared helper primitives
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isOwner(uid) {
+      return isVerifiedUser() && request.auth.uid == uid;
+    }
+
+    function isCoupleMember(coupleId) {
+      return isVerifiedUser() &&
+        exists(/databases/$(database)/documents/couples/$(coupleId)) &&
+        request.auth.uid in get(/databases/$(database)/documents/couples/$(coupleId)).data.memberIds;
+    }
+
+    function sameCoupleAsUser(targetUid) {
+      let myDoc = get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+      let targetDoc = get(/databases/$(database)/documents/users/$(targetUid)).data;
+      return myDoc.coupleId is string &&
+        myDoc.coupleId.size() > 0 &&
+        myDoc.coupleId == targetDoc.coupleId &&
+        isCoupleMember(myDoc.coupleId);
+    }
+
+    // Entity Validators
+    function isValidUserProfile(data, uid) {
+      return data.keys().hasAll(['uid', 'nickname', 'avatarId', 'color', 'totalGames', 'totalWins', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'uid', 'nickname', 'avatarId', 'color', 'birthday', 'partnerName',
+          'coupleId', 'totalGames', 'totalWins', 'unoWins', 'ludoWins',
+          'favoriteGame', 'createdAt', 'updatedAt'
+        ]) &&
+        data.uid == uid &&
+        isValidId(data.uid) &&
+        data.nickname is string && data.nickname.size() >= 1 && data.nickname.size() <= 40 &&
+        data.avatarId is string && data.avatarId.size() >= 1 && data.avatarId.size() <= 40 &&
+        data.color is string && data.color.size() >= 4 && data.color.size() <= 20 &&
+        (!('birthday' in data) || (data.birthday is string && data.birthday.size() <= 20)) &&
+        (!('partnerName' in data) || (data.partnerName is string && data.partnerName.size() <= 40)) &&
+        (!('coupleId' in data) || (data.coupleId is string && data.coupleId.size() <= 128)) &&
+        data.totalGames is int && data.totalGames >= 0 &&
+        data.totalWins is int && data.totalWins >= 0 &&
+        (!('unoWins' in data) || (data.unoWins is int && data.unoWins >= 0)) &&
+        (!('ludoWins' in data) || (data.ludoWins is int && data.ludoWins >= 0)) &&
+        (!('favoriteGame' in data) || (data.favoriteGame is string && data.favoriteGame.size() <= 40)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidUserPrivateInfo(data, uid) {
+      return data.keys().hasAll(['uid', 'email', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'createdAt']) &&
+        data.uid == uid &&
+        isValidId(data.uid) &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidCoupleRoom(data, coupleId) {
+      return data.keys().hasAll([
+          'coupleId', 'ownerId', 'memberIds', 'inviteCode', 'inviteActive',
+          'islandLevel', 'islandXp', 'coins', 'streakCount', 'totalGames',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'coupleId', 'ownerId', 'memberIds', 'inviteCode', 'inviteActive',
+          'islandLevel', 'islandXp', 'coins', 'unlockedDecorations', 'placedDecorations',
+          'streakCount', 'bestStreak', 'lastActivityDate', 'totalGames', 'totalWins',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.coupleId == coupleId &&
+        isValidId(data.coupleId) &&
+        isValidId(data.ownerId) &&
+        data.memberIds is list && data.memberIds.size() >= 1 && data.memberIds.size() <= 2 &&
+        data.memberIds[0] is string && isValidId(data.memberIds[0]) &&
+        (data.memberIds.size() == 1 || (data.memberIds[1] is string && isValidId(data.memberIds[1]) && data.memberIds[1] != data.memberIds[0])) &&
+        data.inviteCode is string && data.inviteCode.size() >= 6 && data.inviteCode.size() <= 16 &&
+        data.inviteCode.matches('^[A-Z0-9\\-]+$') &&
+        data.inviteActive is bool &&
+        data.islandLevel is int && data.islandLevel >= 1 && data.islandLevel <= 8 &&
+        data.islandXp is int && data.islandXp >= 0 &&
+        data.coins is int && data.coins >= 0 &&
+        (!('unlockedDecorations' in data) || (data.unlockedDecorations is list && data.unlockedDecorations.size() <= 60)) &&
+        (!('placedDecorations' in data) || (data.placedDecorations is list && data.placedDecorations.size() <= 60)) &&
+        data.streakCount is int && data.streakCount >= 0 &&
+        (!('bestStreak' in data) || (data.bestStreak is int && data.bestStreak >= 0)) &&
+        (!('lastActivityDate' in data) || (data.lastActivityDate is string && data.lastActivityDate.size() <= 20)) &&
+        data.totalGames is int && data.totalGames >= 0 &&
+        (!('totalWins' in data) || (data.totalWins is int && data.totalWins >= 0)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidInvite(data, inviteCode) {
+      return data.keys().hasAll(['inviteCode', 'coupleId', 'ownerId', 'ownerNickname', 'active', 'createdAt']) &&
+        data.keys().hasOnly(['inviteCode', 'coupleId', 'ownerId', 'ownerNickname', 'active', 'createdAt']) &&
+        data.inviteCode == inviteCode &&
+        inviteCode.size() >= 6 && inviteCode.size() <= 16 && inviteCode.matches('^[A-Z0-9\\-]+$') &&
+        isValidId(data.coupleId) &&
+        isValidId(data.ownerId) &&
+        data.ownerNickname is string && data.ownerNickname.size() >= 1 && data.ownerNickname.size() <= 40 &&
+        data.active is bool &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidPresence(data, userId) {
+      return data.keys().hasAll(['uid', 'status', 'currentPage', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'status', 'currentPage', 'activeGame', 'activeRoomId', 'updatedAt']) &&
+        data.uid == userId &&
+        data.status in ['online', 'playing', 'away', 'offline'] &&
+        data.currentPage is string && data.currentPage.size() <= 40 &&
+        (!('activeGame' in data) || (data.activeGame is string && data.activeGame.size() <= 40)) &&
+        (!('activeRoomId' in data) || (data.activeRoomId is string && data.activeRoomId.size() <= 128)) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidDailyActivity(data, dateKey) {
+      return data.keys().hasAll(['dateKey', 'questionId', 'answers', 'challengeId', 'challengeProgress', 'challengeCompleted', 'rewardClaimedBy', 'updatedAt']) &&
+        data.keys().hasOnly(['dateKey', 'questionId', 'answers', 'challengeId', 'challengeProgress', 'challengeCompleted', 'rewardClaimedBy', 'updatedAt']) &&
+        data.dateKey == dateKey &&
+        dateKey.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+        data.questionId is string && data.questionId.size() <= 40 &&
+        data.answers is map && data.answers.size() <= 2 &&
+        data.challengeId is string && data.challengeId.size() <= 40 &&
+        data.challengeProgress is int && data.challengeProgress >= 0 &&
+        data.challengeCompleted is bool &&
+        data.rewardClaimedBy is list && data.rewardClaimedBy.size() <= 2 &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidMatchRecord(data, matchId) {
+      return data.keys().hasAll(['matchId', 'gameId', 'gameName', 'winnerUid', 'winnerName', 'playedAt']) &&
+        data.keys().hasOnly(['matchId', 'gameId', 'gameName', 'winnerUid', 'winnerName', 'scores', 'playedAt']) &&
+        data.matchId == matchId &&
+        isValidId(data.matchId) &&
+        data.gameId is string && data.gameId.size() <= 40 &&
+        data.gameName is string && data.gameName.size() <= 60 &&
+        data.winnerUid is string && data.winnerUid.size() <= 128 &&
+        data.winnerName is string && data.winnerName.size() <= 40 &&
+        (!('scores' in data) || (data.scores is map && data.scores.size() <= 2)) &&
+        data.playedAt is timestamp;
+    }
+
+    function isValidGameRoom(data, roomId) {
+      return data.keys().hasAll(['roomId', 'coupleId', 'gameId', 'hostUid', 'playerIds', 'status', 'gameState', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['roomId', 'coupleId', 'gameId', 'hostUid', 'playerIds', 'status', 'currentTurnUid', 'winnerUid', 'gameState', 'createdAt', 'updatedAt']) &&
+        data.roomId == roomId &&
+        isValidId(data.roomId) &&
+        isValidId(data.coupleId) &&
+        data.gameId is string && data.gameId.size() >= 1 && data.gameId.size() <= 40 &&
+        isValidId(data.hostUid) &&
+        data.playerIds is list && data.playerIds.size() >= 1 && data.playerIds.size() <= 2 &&
+        data.playerIds[0] is string && isValidId(data.playerIds[0]) &&
+        (data.playerIds.size() == 1 || (data.playerIds[1] is string && isValidId(data.playerIds[1]))) &&
+        data.status in ['waiting', 'playing', 'finished'] &&
+        (!('currentTurnUid' in data) || (data.currentTurnUid is string && data.currentTurnUid.size() <= 128)) &&
+        (!('winnerUid' in data) || (data.winnerUid is string && data.winnerUid.size() <= 128)) &&
+        data.gameState is map &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPrivateHand(data, playerUid) {
+      return data.keys().hasAll(['uid', 'cards', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'cards', 'updatedAt']) &&
+        data.uid == playerUid &&
+        isValidId(data.uid) &&
+        data.cards is list && data.cards.size() <= 108 &&
+        data.updatedAt is timestamp;
+    }
+
+    // /users/{userId}
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || (isVerifiedUser() && sameCoupleAsUser(userId)));
+      allow create: if isValidId(userId) &&
+        isOwner(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(userId) &&
+        isOwner(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'nickname', 'avatarId', 'color', 'birthday', 'partnerName',
+          'coupleId', 'totalGames', 'totalWins', 'unoWins', 'ludoWins',
+          'favoriteGame', 'updatedAt'
+        ]);
+      allow delete: if false;
+
+      match /private/info {
+        allow get: if isValidId(userId) && isOwner(userId);
+        allow create: if isValidId(userId) &&
+          isOwner(userId) &&
+          isValidUserPrivateInfo(incoming(), userId) &&
+          incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if false;
+      }
+    }
+
+    // /invites/{inviteCode} - get only by exact code, never list
+    match /invites/{inviteCode} {
+      allow get: if isVerifiedUser() && inviteCode.size() >= 6 && inviteCode.size() <= 16;
+      allow create: if isVerifiedUser() &&
+        isValidInvite(incoming(), inviteCode) &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().active == true &&
+        incoming().createdAt == request.time;
+      allow update: if isVerifiedUser() &&
+        isValidInvite(incoming(), inviteCode) &&
+        incoming().inviteCode == existing().inviteCode &&
+        incoming().coupleId == existing().coupleId &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['active']) &&
+        (
+          existing().ownerId == request.auth.uid ||
+          (existing().active == true && incoming().active == false)
+        );
+      allow delete: if false;
+    }
+
+    // /couples/{coupleId}
+    match /couples/{coupleId} {
+      allow get: if isValidId(coupleId) && isVerifiedUser() && request.auth.uid in existing().memberIds;
+      allow create: if isValidId(coupleId) &&
+        isVerifiedUser() &&
+        isValidCoupleRoom(incoming(), coupleId) &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().memberIds.size() == 1 &&
+        incoming().memberIds[0] == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isValidId(coupleId) &&
+        isVerifiedUser() &&
+        isValidCoupleRoom(incoming(), coupleId) &&
+        incoming().coupleId == existing().coupleId &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          // Action 1: Partner joining via active invite code (only when size == 1)
+          (
+            existing().memberIds.size() == 1 &&
+            !(request.auth.uid in existing().memberIds) &&
+            incoming().memberIds.size() == 2 &&
+            incoming().memberIds[0] == existing().memberIds[0] &&
+            incoming().memberIds[1] == request.auth.uid &&
+            existing().inviteActive == true &&
+            incoming().inviteActive == false &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['memberIds', 'inviteActive', 'updatedAt'])
+          ) ||
+          // Action 2: Couple member updating island, streak, coins, stats, or owner toggling invite
+          (
+            request.auth.uid in existing().memberIds &&
+            incoming().memberIds == existing().memberIds &&
+            (
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'islandLevel', 'islandXp', 'coins', 'unlockedDecorations',
+                'placedDecorations', 'streakCount', 'bestStreak', 'lastActivityDate',
+                'totalGames', 'totalWins', 'updatedAt'
+              ]) ||
+              (
+                existing().ownerId == request.auth.uid &&
+                incoming().diff(existing()).affectedKeys().hasOnly(['inviteCode', 'inviteActive', 'updatedAt'])
+              )
+            )
+          )
+        );
+      allow delete: if false;
+
+      // Presence subcollection
+      match /presence/{userId} {
+        allow get, list: if isValidId(coupleId) && isCoupleMember(coupleId);
+        allow create, update: if isValidId(coupleId) &&
+          isValidId(userId) &&
+          isOwner(userId) &&
+          isCoupleMember(coupleId) &&
+          isValidPresence(incoming(), userId) &&
+          incoming().updatedAt == request.time;
+        allow delete: if false;
+      }
+
+      // Daily Together subcollection
+      match /daily/{dateKey} {
+        allow get, list: if isValidId(coupleId) && isCoupleMember(coupleId);
+        allow create: if isValidId(coupleId) &&
+          isCoupleMember(coupleId) &&
+          isValidDailyActivity(incoming(), dateKey) &&
+          incoming().updatedAt == request.time;
+        allow update: if isValidId(coupleId) &&
+          isCoupleMember(coupleId) &&
+          isValidDailyActivity(incoming(), dateKey) &&
+          incoming().dateKey == existing().dateKey &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'answers', 'challengeProgress', 'challengeCompleted', 'rewardClaimedBy', 'updatedAt'
+          ]);
+        allow delete: if false;
+      }
+
+      // Match history subcollection
+      match /matches/{matchId} {
+        allow get, list: if isValidId(coupleId) && isCoupleMember(coupleId);
+        allow create: if isValidId(coupleId) &&
+          isValidId(matchId) &&
+          isCoupleMember(coupleId) &&
+          isValidMatchRecord(incoming(), matchId) &&
+          incoming().playedAt == request.time;
+        allow update, delete: if false;
+      }
+    }
+
+    // /rooms/{roomId}
+    match /rooms/{roomId} {
+      allow get: if isValidId(roomId) && isVerifiedUser() && isCoupleMember(existing().coupleId);
+      allow list: if isVerifiedUser() &&
+        resource.data.coupleId is string &&
+        request.auth.uid in resource.data.playerIds;
+      allow create: if isValidId(roomId) &&
+        isVerifiedUser() &&
+        isValidGameRoom(incoming(), roomId) &&
+        incoming().hostUid == request.auth.uid &&
+        request.auth.uid in incoming().playerIds &&
+        isCoupleMember(incoming().coupleId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(roomId) &&
+        isVerifiedUser() &&
+        isValidGameRoom(incoming(), roomId) &&
+        incoming().roomId == existing().roomId &&
+        incoming().coupleId == existing().coupleId &&
+        incoming().hostUid == existing().hostUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        isCoupleMember(existing().coupleId) &&
+        (
+          // Join waiting room as 2nd couple member
+          (
+            existing().status == 'waiting' &&
+            existing().playerIds.size() == 1 &&
+            !(request.auth.uid in existing().playerIds) &&
+            incoming().playerIds.size() == 2 &&
+            incoming().playerIds[0] == existing().playerIds[0] &&
+            incoming().playerIds[1] == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['playerIds', 'status', 'currentTurnUid', 'gameState', 'updatedAt'])
+          ) ||
+          // Active gameplay move (blocked once finished unless explicit rematch reset)
+          (
+            request.auth.uid in existing().playerIds &&
+            existing().status != 'finished' &&
+            incoming().playerIds == existing().playerIds &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'currentTurnUid', 'winnerUid', 'gameState', 'updatedAt'])
+          ) ||
+          // Rematch reset by host or player
+          (
+            request.auth.uid in existing().playerIds &&
+            existing().status == 'finished' &&
+            incoming().status == 'playing' &&
+            incoming().playerIds == existing().playerIds &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'currentTurnUid', 'winnerUid', 'gameState', 'updatedAt'])
+          )
+        );
+      allow delete: if false;
+
+      // Private UNO hand subcollection: ONLY readable by the owning player
+      match /hands/{playerUid} {
+        allow get: if isValidId(roomId) &&
+          isValidId(playerUid) &&
+          isOwner(playerUid) &&
+          exists(/databases/$(database)/documents/rooms/$(roomId)) &&
+          playerUid in get(/databases/$(database)/documents/rooms/$(roomId)).data.playerIds;
+        allow create, update: if isValidId(roomId) &&
+          isValidId(playerUid) &&
+          isVerifiedUser() &&
+          exists(/databases/$(database)/documents/rooms/$(roomId)) &&
+          request.auth.uid in get(/databases/$(database)/documents/rooms/$(roomId)).data.playerIds &&
+          playerUid in get(/databases/$(database)/documents/rooms/$(roomId)).data.playerIds &&
+          isValidPrivateHand(incoming(), playerUid) &&
+          incoming().updatedAt == request.time;
+        allow delete: if false;
+      }
+    }
+  }
+}

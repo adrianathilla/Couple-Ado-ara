@@ -1,0 +1,6 @@
+{
+  "name": "DUO – Our Little World",
+  "description": "Private multiplayer couple gaming application for long-distance partners — UNO Online, Ludo, 11 mini-games, shared 2D island, and Daily Together activities.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
