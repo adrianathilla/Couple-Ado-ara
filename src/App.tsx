@@ -1,6 +1,6 @@
 import { onAuthStateChanged, User } from 'firebase/auth';
-import { Bell, Play, Volume2, VolumeX } from 'lucide-react';
-import React, { useEffect, useState } from 'react';
+import { Bell, Play, Sparkles, Volume2, VolumeX } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
 import { BottomNavigation } from './components/BottomNavigation/BottomNavigation';
 import { DuoLogo } from './components/DuoLogo';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -34,6 +34,7 @@ import { auth, isQuotaExceededError, testConnection } from './services/firebase/
 import { togglePlacedDecoration, unlockIslandDecoration } from './services/island/islandService';
 import {
   createGameRoom,
+  fetchRoomById,
   joinGameRoom,
   subscribeCoupleRooms,
   subscribeMatchHistory,
@@ -108,13 +109,33 @@ function DuoMainApp() {
   const [prefs, setPrefs] = useState<LocalPreferences>(() => loadPreferences());
   const [activeTab, setActiveTab] = useState<NavTab>(() => loadPreferences().lastActiveTab);
   const [playModalOpen, setPlayModalOpen] = useState(false);
-  const [activeGame, setActiveGame] = useState<ActiveGameSession | null>(null);
+  const [activeGame, setActiveGame] = useState<ActiveGameSession | null>(() => {
+    try {
+      const raw = sessionStorage.getItem('duo_active_game');
+      return raw ? (JSON.parse(raw) as ActiveGameSession) : null;
+    } catch {
+      return null;
+    }
+  });
   const [notifications, setNotifications] = useState<AppNotification[]>([]);
   const [quotaBanner, setQuotaBanner] = useState<string | null>(null);
+  const seenWaitingRoomsRef = useRef<Set<string>>(new Set());
 
   // Local cache fallback state for Same-Device / offline sandbox
   const [localSandbox, setLocalSandbox] = useState(() => loadLocalSandbox());
   const [localHistory, setLocalHistory] = useState(() => loadLocalMatchHistory());
+
+  useEffect(() => {
+    try {
+      if (activeGame && activeGame.mode === 'online' && activeGame.roomId) {
+        sessionStorage.setItem('duo_active_game', JSON.stringify(activeGame));
+      } else {
+        sessionStorage.removeItem('duo_active_game');
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, [activeGame]);
 
   const pushNotif = (title: string, message: string, type: AppNotification['type'] = 'info') => {
     const id = `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
@@ -201,6 +222,18 @@ function DuoMainApp() {
     const unsubMatches = subscribeMatchHistory(couple.coupleId, setMatches);
     const unsubRooms = subscribeCoupleRooms(userProfile.uid, (rooms) => {
       setActiveRooms(rooms);
+      for (const r of rooms) {
+        if (
+          r.status === 'waiting' &&
+          r.hostUid !== userProfile.uid &&
+          !seenWaitingRoomsRef.current.has(r.roomId)
+        ) {
+          seenWaitingRoomsRef.current.add(r.roomId);
+          const gameLabel = GAMES_CATALOG.find((g) => g.id === r.gameId)?.name || r.gameId;
+          audioEngine.playReward();
+          pushNotif('Pasangan Membuka Room!', `Yuk gabung main ${gameLabel} (${r.roomId})`, 'invite');
+        }
+      }
     });
 
     return () => {
@@ -288,7 +321,23 @@ function DuoMainApp() {
       setActiveGame({ gameId: room.gameId, mode: 'online', roomId: room.roomId });
     } catch (err) {
       pushNotif('Gagal Bergabung', err instanceof Error ? err.message : 'Room tidak tersedia.', 'info');
+      throw err;
     }
+  };
+
+  const handleJoinByCode = async (roomCode: string) => {
+    const activeUser = userProfile || GUEST_USER;
+    const room = await fetchRoomById(roomCode);
+    if (!room) {
+      throw new Error('Kode room tidak ditemukan. Periksa kembali kodenya.');
+    }
+    if (room.status === 'finished') {
+      throw new Error('Room ini sudah selesai atau dibatalkan.');
+    }
+    if (!room.playerIds.includes(activeUser.uid) && room.status !== 'waiting') {
+      throw new Error('Room sedang dimainkan oleh pemain lain.');
+    }
+    await handleJoinRoom(room);
   };
 
   const handleLocalMatchEnd = (gameId: GameId, winnerName: string, scores: Record<string, number>) => {
@@ -458,6 +507,34 @@ function DuoMainApp() {
               </div>
             </div>
           ))}
+        </div>
+      )}
+
+      {/* Global Active Partner Room Invite / Reconnect Banner */}
+      {!activeGame && activeRooms.length > 0 && (
+        <div className="max-w-6xl mx-auto px-4 sm:px-6 mt-3">
+          <div className="p-3.5 rounded-2xl bg-[#FFE2CE] border border-[#FF7F6B]/35 flex flex-wrap items-center justify-between gap-3 shadow-xs">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <Sparkles className="w-5 h-5 text-[#E8624D] shrink-0" />
+              <div className="min-w-0">
+                <div className="font-display font-bold text-sm text-[#2B2130] truncate">
+                  {activeRooms[0].status === 'waiting' && activeRooms[0].hostUid !== effectiveUser.uid
+                    ? `${partner?.nickname || 'Pasangan'} menunggu di ${GAMES_CATALOG.find((g) => g.id === activeRooms[0].gameId)?.name || activeRooms[0].gameId}`
+                    : `Room Aktif: ${GAMES_CATALOG.find((g) => g.id === activeRooms[0].gameId)?.name || activeRooms[0].gameId}`}
+                </div>
+                <div className="text-xs font-mono text-[#6E5F74]">
+                  {activeRooms[0].roomId} · {activeRooms[0].status === 'waiting' ? 'Siap bergabung' : 'Sedang berlangsung'}
+                </div>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => handleJoinRoom(activeRooms[0])}
+              className="min-h-[40px] px-4 py-2 rounded-xl bg-[#FF7F6B] hover:bg-[#E8624D] text-white font-display font-bold text-xs whitespace-nowrap shrink-0"
+            >
+              {activeRooms[0].playerIds.includes(effectiveUser.uid) ? 'Lanjutkan Main →' : 'Gabung Sekarang →'}
+            </button>
+          </div>
         </div>
       )}
 
@@ -635,6 +712,7 @@ function DuoMainApp() {
         onClose={() => setPlayModalOpen(false)}
         onStartGame={handleStartGame}
         onJoinExistingRoom={handleJoinRoom}
+        onJoinByCode={handleJoinByCode}
         onGoCoupleSetup={() => {
           setPlayModalOpen(false);
           handleNavigate('home');

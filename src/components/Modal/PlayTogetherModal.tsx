@@ -10,6 +10,7 @@ interface PlayTogetherModalProps {
   onClose: () => void;
   onStartGame: (gameId: GameId, mode: PlayMode, roomId?: string) => void;
   onJoinExistingRoom: (room: GameRoom) => void;
+  onJoinByCode: (roomCode: string) => Promise<void>;
   onGoCoupleSetup: () => void;
 }
 
@@ -20,15 +21,20 @@ export const PlayTogetherModal: React.FC<PlayTogetherModalProps> = ({
   onClose,
   onStartGame,
   onJoinExistingRoom,
+  onJoinByCode,
   onGoCoupleSetup,
 }) => {
   const [view, setView] = useState<'menu' | 'create' | 'join' | 'same'>('menu');
   const [roomCodeInput, setRoomCodeInput] = useState('');
+  const [joiningCode, setJoiningCode] = useState(false);
+  const [joinError, setJoinError] = useState<string | null>(null);
 
   if (!open) return null;
 
   const handleClose = () => {
     setView('menu');
+    setJoinError(null);
+    setRoomCodeInput('');
     onClose();
   };
 
@@ -145,7 +151,10 @@ export const PlayTogetherModal: React.FC<PlayTogetherModalProps> = ({
           <div>
             <button
               type="button"
-              onClick={() => setView('menu')}
+              onClick={() => {
+                setJoinError(null);
+                setView('menu');
+              }}
               className="text-xs font-semibold text-[#6C4D8B] mb-3"
             >
               ← Kembali ke pilihan
@@ -182,13 +191,27 @@ export const PlayTogetherModal: React.FC<PlayTogetherModalProps> = ({
               </div>
             )}
 
+            {joinError && (
+              <p className="text-xs font-medium text-red-700 bg-red-50 border border-red-200 rounded-xl px-3 py-2 mb-3">
+                {joinError}
+              </p>
+            )}
+
             <form
-              onSubmit={(e) => {
+              onSubmit={async (e) => {
                 e.preventDefault();
                 const code = roomCodeInput.trim().toUpperCase();
-                if (!code) return;
-                onStartGame('uno', 'online', code);
-                handleClose();
+                if (!code || joiningCode) return;
+                setJoiningCode(true);
+                setJoinError(null);
+                try {
+                  await onJoinByCode(code);
+                  handleClose();
+                } catch (err) {
+                  setJoinError(err instanceof Error ? err.message : 'Room tidak ditemukan atau sudah berakhir.');
+                } finally {
+                  setJoiningCode(false);
+                }
               }}
               className="flex gap-2"
             >
@@ -196,14 +219,15 @@ export const PlayTogetherModal: React.FC<PlayTogetherModalProps> = ({
                 type="text"
                 value={roomCodeInput}
                 onChange={(e) => setRoomCodeInput(e.target.value)}
-                placeholder="Atau masukkan kode room (mis. UNO-AB12CD)"
+                placeholder="Masukkan kode room (mis. UNO-AB12CD / RM-AB12CD)"
                 className="flex-1 min-h-[44px] px-3.5 rounded-2xl bg-white border border-[#2B2130]/15 text-sm font-mono uppercase"
               />
               <button
                 type="submit"
-                className="min-h-[44px] px-4 rounded-2xl bg-[#6C4D8B] text-white font-display font-bold text-sm whitespace-nowrap"
+                disabled={joiningCode}
+                className="min-h-[44px] px-4 rounded-2xl bg-[#6C4D8B] text-white font-display font-bold text-sm whitespace-nowrap disabled:opacity-60"
               >
-                Gabung
+                {joiningCode ? 'Masuk...' : 'Gabung'}
               </button>
             </form>
           </div>

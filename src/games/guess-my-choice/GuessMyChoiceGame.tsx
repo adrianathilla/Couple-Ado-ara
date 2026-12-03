@@ -1,5 +1,6 @@
 import { ArrowLeft, EyeOff, RefreshCw } from 'lucide-react';
 import React from 'react';
+import { OnlineRoomLobby } from '../../components/Room/OnlineRoomLobby';
 import { GUESS_CHOICE_PROMPTS } from '../../data/questionsAndChallenges';
 import { audioEngine } from '../../services/audio/audioEngine';
 import { CoupleRoom, PlayMode, UserProfile } from '../../types/duo';
@@ -42,27 +43,57 @@ export const GuessMyChoiceGame: React.FC<Props> = ({
   onExit,
   onLocalMatchEnd,
 }) => {
-  const { room, state, status, p1Uid, p2Uid, p1Name, p2Name, pushState, rematch } =
-    useMultiplayerGameRoom<GuessChoiceState>({
-      mode,
-      roomId,
-      gameId: 'guess-my-choice',
-      gameName: 'Guess My Choice',
-      initialLocalState: createInitialGuessState(user.uid, 'partner_local'),
-      user,
-      partner,
-      couple,
-      onLocalMatchEnd,
-    });
+  const {
+    room,
+    state,
+    status,
+    p1Uid,
+    p2Uid,
+    p1Name,
+    p2Name,
+    isWaitingLobby,
+    isCancelled,
+    transactState,
+    rematch,
+    cancelRoom,
+  } = useMultiplayerGameRoom<GuessChoiceState>({
+    mode,
+    roomId,
+    gameId: 'guess-my-choice',
+    gameName: 'Guess My Choice',
+    initialLocalState: createInitialGuessState(user.uid, 'partner_local'),
+    user,
+    partner,
+    couple,
+    onLocalMatchEnd,
+  });
+
+  if (isWaitingLobby || isCancelled) {
+    return (
+      <OnlineRoomLobby
+        gameName="Guess My Choice"
+        roomId={room?.roomId || roomId}
+        hostUid={room?.hostUid}
+        user={user}
+        partner={partner}
+        isCancelled={isCancelled}
+        onCancelRoom={cancelRoom}
+        onExit={onExit}
+      />
+    );
+  }
 
   if (!state) return null;
 
   const pA = room?.playerIds[0] || p1Uid;
   const pB = room?.playerIds[1] || p2Uid;
+  const nameA = pA === user.uid ? p1Name : p2Name;
+  const nameB = pB === user.uid ? p1Name : p2Name;
+
   const setterUid = state.setterIndex === 0 ? pA : pB;
   const guesserUid = state.setterIndex === 0 ? pB : pA;
-  const setterName = setterUid === pA ? p1Name : p2Name;
-  const guesserName = guesserUid === pA ? p1Name : p2Name;
+  const setterName = setterUid === pA ? nameA : nameB;
+  const guesserName = guesserUid === pA ? nameA : nameB;
 
   const prompt = GUESS_CHOICE_PROMPTS[state.roundIndex % GUESS_CHOICE_PROMPTS.length];
   const revealed = Boolean(state.secretChoice && state.guessChoice);
@@ -73,42 +104,56 @@ export const GuessMyChoiceGame: React.FC<Props> = ({
   const handleLockSecret = async (choice: string) => {
     if (!canActAsSetter || state.secretChoice) return;
     audioEngine.playTap();
-    await pushState({
-      gameState: { ...state, secretChoice: choice },
+    await transactState((latest) => {
+      if (latest.secretChoice) return null;
+      return { gameState: { ...latest, secretChoice: choice } };
     });
   };
 
   const handleLockGuess = async (choice: string) => {
     if (!canActAsGuesser || !state.secretChoice || state.guessChoice) return;
     audioEngine.playTap();
-    const correct = choice === state.secretChoice;
-    const nextScores = {
-      ...state.scores,
-      [guesserUid]: (state.scores[guesserUid] || 0) + (correct ? 10 : 0),
-    };
-    await pushState({
-      gameState: { ...state, guessChoice: choice, scores: nextScores },
+    await transactState((latest, latestRoom) => {
+      if (!latest.secretChoice || latest.guessChoice) return null;
+      const a = latestRoom?.playerIds[0] || pA;
+      const b = latestRoom?.playerIds[1] || pB;
+      const gUid = latest.setterIndex === 0 ? b : a;
+      const correct = choice === latest.secretChoice;
+      return {
+        gameState: {
+          ...latest,
+          guessChoice: choice,
+          scores: {
+            ...latest.scores,
+            [gUid]: (latest.scores[gUid] || 0) + (correct ? 10 : 0),
+          },
+        },
+      };
     });
   };
 
   const handleNext = async () => {
-    const nextRound = state.roundIndex + 1;
-    if (nextRound >= GUESS_CHOICE_PROMPTS.length) {
-      const sA = state.scores[pA] || 0;
-      const sB = state.scores[pB] || 0;
-      const winner = sA === sB ? 'tie' : sA > sB ? pA : pB;
-      await pushState({ status: 'finished', winnerUid: winner, gameState: state });
-    } else {
-      await pushState({
+    await transactState((latest, latestRoom) => {
+      const nextRound = latest.roundIndex + 1;
+      if (nextRound <= state.roundIndex) return null;
+      const a = latestRoom?.playerIds[0] || pA;
+      const b = latestRoom?.playerIds[1] || pB;
+      if (nextRound >= GUESS_CHOICE_PROMPTS.length) {
+        const sA = latest.scores[a] || 0;
+        const sB = latest.scores[b] || 0;
+        const winner = sA === sB ? 'tie' : sA > sB ? a : b;
+        return { status: 'finished', winnerUid: winner, gameState: latest };
+      }
+      return {
         gameState: {
-          ...state,
+          ...latest,
           roundIndex: nextRound,
-          setterIndex: state.setterIndex === 0 ? 1 : 0,
+          setterIndex: latest.setterIndex === 0 ? 1 : 0,
           secretChoice: null,
           guessChoice: null,
         },
-      });
-    }
+      };
+    });
   };
 
   return (
@@ -125,7 +170,7 @@ export const GuessMyChoiceGame: React.FC<Props> = ({
         <div className="text-center">
           <h2 className="font-display font-bold text-lg text-[#2B2130]">Guess My Choice</h2>
           <p className="text-xs text-[#6E5F74] tabular-nums">
-            {p1Name}: {state.scores[pA] || 0} · {p2Name}: {state.scores[pB] || 0}
+            {nameA}: {state.scores[pA] || 0} · {nameB}: {state.scores[pB] || 0}
           </p>
         </div>
         <div className="text-xs font-semibold bg-[#FFEAD9] text-[#A84E24] px-3 py-2 rounded-xl tabular-nums">
@@ -137,7 +182,7 @@ export const GuessMyChoiceGame: React.FC<Props> = ({
         <div className="bg-white rounded-3xl p-6 text-center shadow-sm border border-[#2B2130]/10">
           <h3 className="font-display font-extrabold text-2xl text-[#2B2130]">Permainan Selesai!</h3>
           <p className="text-sm text-[#6E5F74] mt-2 tabular-nums">
-            Skor akhir — {p1Name}: {state.scores[pA] || 0} poin · {p2Name}: {state.scores[pB] || 0} poin
+            Skor akhir — {nameA}: {state.scores[pA] || 0} poin · {nameB}: {state.scores[pB] || 0} poin
           </p>
           <button
             type="button"

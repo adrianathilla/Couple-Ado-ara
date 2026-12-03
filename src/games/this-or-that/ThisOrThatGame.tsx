@@ -1,5 +1,6 @@
 import { ArrowLeft, Heart, RefreshCw } from 'lucide-react';
 import React, { useMemo, useState } from 'react';
+import { OnlineRoomLobby } from '../../components/Room/OnlineRoomLobby';
 import { THIS_OR_THAT_PROMPTS, ThisOrThatPrompt } from '../../data/questionsAndChallenges';
 import { audioEngine } from '../../services/audio/audioEngine';
 import { CoupleRoom, PlayMode, UserProfile } from '../../types/duo';
@@ -58,8 +59,11 @@ export const ThisOrThatGame: React.FC<ThisOrThatProps> = ({
     p2Uid,
     p1Name,
     p2Name,
-    pushState,
+    isWaitingLobby,
+    isCancelled,
+    transactState,
     rematch,
+    cancelRoom,
   } = useMultiplayerGameRoom<ThisOrThatState>({
     mode,
     roomId,
@@ -79,10 +83,28 @@ export const ThisOrThatGame: React.FC<ThisOrThatProps> = ({
       .filter((x): x is ThisOrThatPrompt => Boolean(x));
   }, [state]);
 
+  if (isWaitingLobby || isCancelled) {
+    return (
+      <OnlineRoomLobby
+        gameName="This or That"
+        roomId={room?.roomId || roomId}
+        hostUid={room?.hostUid}
+        user={user}
+        partner={partner}
+        isCancelled={isCancelled}
+        onCancelRoom={cancelRoom}
+        onExit={onExit}
+      />
+    );
+  }
+
   if (!state || prompts.length === 0) return null;
 
   const playerA = room?.playerIds[0] || p1Uid;
   const playerB = room?.playerIds[1] || p2Uid;
+  const nameA = playerA === user.uid ? p1Name : p2Name;
+  const nameB = playerB === user.uid ? p1Name : p2Name;
+
   const currentPrompt = prompts[Math.min(state.roundIndex, prompts.length - 1)];
   const roundAnswers = state.answers[currentPrompt.id] || {};
   const myUidForTurn = mode === 'online' ? user.uid : localPhaseTurn === 'p1' ? playerA : playerB;
@@ -96,20 +118,34 @@ export const ThisOrThatGame: React.FC<ThisOrThatProps> = ({
     if (roundAnswers[myUidForTurn]) return;
     audioEngine.playTap();
 
-    const nextRoundAnswers = { ...roundAnswers, [myUidForTurn]: choice };
-    const updatedAnswers = { ...state.answers, [currentPrompt.id]: nextRoundAnswers };
-    const nextBoth = Boolean(nextRoundAnswers[playerA] && nextRoundAnswers[playerB]);
-    const matched = nextBoth && nextRoundAnswers[playerA] === nextRoundAnswers[playerB];
+    let switchedLocal = false;
+    await transactState((latest, latestRoom) => {
+      if (latestRoom && latestRoom.status !== 'playing') return null;
+      const a = latestRoom?.playerIds[0] || playerA;
+      const b = latestRoom?.playerIds[1] || playerB;
+      const promptId = latest.promptIds[Math.min(latest.roundIndex, latest.promptIds.length - 1)];
+      const curRound = latest.answers[promptId] || {};
+      if (curRound[myUidForTurn] || (curRound[a] && curRound[b])) return null;
 
-    await pushState({
-      gameState: {
-        ...state,
-        answers: updatedAnswers,
-        matchCount: state.matchCount + (matched ? 1 : 0),
-      },
+      const nextRoundAnswers = { ...curRound, [myUidForTurn]: choice };
+      const updatedAnswers = { ...latest.answers, [promptId]: nextRoundAnswers };
+      const nextBoth = Boolean(nextRoundAnswers[a] && nextRoundAnswers[b]);
+      const matched = nextBoth && nextRoundAnswers[a] === nextRoundAnswers[b];
+
+      if (mode === 'same_device' && !nextBoth) {
+        switchedLocal = true;
+      }
+
+      return {
+        gameState: {
+          ...latest,
+          answers: updatedAnswers,
+          matchCount: latest.matchCount + (matched ? 1 : 0),
+        },
+      };
     });
 
-    if (mode === 'same_device' && !nextBoth) {
+    if (switchedLocal) {
       setLocalPhaseTurn((t) => (t === 'p1' ? 'p2' : 'p1'));
     }
   };
@@ -117,18 +153,20 @@ export const ThisOrThatGame: React.FC<ThisOrThatProps> = ({
   const handleNextRound = async () => {
     audioEngine.playTap();
     setLocalPhaseTurn('p1');
-    const nextIndex = state.roundIndex + 1;
-    if (nextIndex >= prompts.length) {
-      await pushState({
-        status: 'finished',
-        winnerUid: 'tie',
-        gameState: state,
-      });
-    } else {
-      await pushState({
-        gameState: { ...state, roundIndex: nextIndex },
-      });
-    }
+    await transactState((latest) => {
+      const nextIndex = latest.roundIndex + 1;
+      if (nextIndex <= state.roundIndex) return null;
+      if (nextIndex >= latest.promptIds.length) {
+        return {
+          status: 'finished',
+          winnerUid: 'tie',
+          gameState: latest,
+        };
+      }
+      return {
+        gameState: { ...latest, roundIndex: nextIndex },
+      };
+    });
   };
 
   const handleCategoryChange = async (cat: string) => {
@@ -158,7 +196,6 @@ export const ThisOrThatGame: React.FC<ThisOrThatProps> = ({
         <div className="w-16" />
       </div>
 
-      {/* Category Filter */}
       <div className="flex items-center gap-1.5 overflow-x-auto pb-2 mb-4">
         {CATEGORIES.map((cat) => (
           <button
@@ -204,7 +241,7 @@ export const ThisOrThatGame: React.FC<ThisOrThatProps> = ({
           <p className="text-xs font-semibold text-[#6C4D8B] mb-2">
             Kategori: {currentPrompt.category}
             {mode === 'same_device' && !bothAnswered && (
-              <span className="text-[#E8624D]"> · Giliran memilih: {localPhaseTurn === 'p1' ? p1Name : p2Name}</span>
+              <span className="text-[#E8624D]"> · Giliran memilih: {localPhaseTurn === 'p1' ? nameA : nameB}</span>
             )}
           </p>
           <h3 className="font-display font-bold text-xl text-[#2B2130] mb-5">Mana yang lebih kamu pilih?</h3>
@@ -233,7 +270,7 @@ export const ThisOrThatGame: React.FC<ThisOrThatProps> = ({
                   <span className="font-display font-bold text-base text-[#2B2130]">{text}</span>
                   {bothAnswered && (
                     <span className="text-xs font-semibold text-[#6E5F74] mt-3">
-                      {[pickedA ? p1Name : null, pickedB ? p2Name : null].filter(Boolean).join(' & ') || 'Tidak dipilih'}
+                      {[pickedA ? nameA : null, pickedB ? nameB : null].filter(Boolean).join(' & ') || 'Tidak dipilih'}
                     </span>
                   )}
                 </button>

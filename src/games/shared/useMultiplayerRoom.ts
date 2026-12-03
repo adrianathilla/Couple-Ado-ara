@@ -2,6 +2,9 @@ import confetti from 'canvas-confetti';
 import { useEffect, useRef, useState } from 'react';
 import { audioEngine } from '../../services/audio/audioEngine';
 import {
+  closeWaitingRoom,
+  incrementMyUserStats,
+  mutateRoomTransaction,
   recordCompletedMatch,
   requestRoomRematch,
   subscribeRoom,
@@ -45,10 +48,13 @@ export function useMultiplayerGameRoom<TState extends Record<string, unknown>>(p
   const p1Name = user.nickname;
   const p2Name = partner?.nickname || user.partnerName || (mode === 'online' ? 'Pasangan' : 'Pasangan (Lokal)');
 
+  const isCancelled = mode === 'online' && room?.status === 'finished' && room?.winnerUid === 'cancelled';
+  const isWaitingLobby = mode === 'online' && (!room || room.status === 'waiting');
+
   // Trigger win FX and Firestore recording once per match
   useEffect(() => {
-    if (status !== 'finished' || !winnerUid) return;
-    const key = mode === 'online' ? `${room?.roomId}_${roundCounter}` : `local_${roundCounter}`;
+    if (status !== 'finished' || !winnerUid || winnerUid === 'cancelled') return;
+    const key = mode === 'online' ? `${room?.roomId}_${roundCounter}_${String(room?.updatedAt)}` : `local_${roundCounter}`;
     if (recordedRef.current === key) return;
     recordedRef.current = key;
 
@@ -61,17 +67,20 @@ export function useMultiplayerGameRoom<TState extends Record<string, unknown>>(p
 
     const winnerName = winnerUid === 'tie' ? 'Seri' : winnerUid === user.uid ? p1Name : p2Name;
 
-    if (mode === 'online' && room && couple && room.hostUid === user.uid) {
-      recordCompletedMatch({
-        couple,
-        matchId: `${gameId}_${room.roomId}_${Date.now()}`,
-        gameId,
-        gameName,
-        winnerUid,
-        winnerName,
-        rewardCoins: 30,
-        rewardXp: 25,
-      }).catch(() => {});
+    if (mode === 'online' && room && couple) {
+      incrementMyUserStats(user.uid, gameId, winnerUid === user.uid).catch(() => {});
+      if (room.hostUid === user.uid) {
+        recordCompletedMatch({
+          couple,
+          matchId: `${gameId}_${room.roomId}_${Date.now()}`,
+          gameId,
+          gameName,
+          winnerUid,
+          winnerName,
+          rewardCoins: 30,
+          rewardXp: 25,
+        }).catch(() => {});
+      }
     } else if (mode === 'same_device') {
       onLocalMatchEnd?.(winnerName, {});
     }
@@ -93,6 +102,28 @@ export function useMultiplayerGameRoom<TState extends Record<string, unknown>>(p
     }
   };
 
+  const transactState = async (
+    mutator: (latestState: TState, latestRoom?: GameRoom<TState>) => {
+      status?: 'waiting' | 'playing' | 'finished';
+      currentTurnUid?: string;
+      winnerUid?: string;
+      gameState: TState;
+    } | null
+  ) => {
+    if (mode === 'online' && room) {
+      await mutateRoomTransaction<TState>(room.roomId, (latest) => mutator(latest.gameState, latest));
+    } else {
+      setLocalState((prev) => {
+        const res = mutator(prev);
+        if (!res) return prev;
+        if (res.currentTurnUid !== undefined) setLocalTurnUid(res.currentTurnUid);
+        if (res.status === 'finished') setLocalStatus('finished');
+        if (res.winnerUid !== undefined) setLocalWinnerUid(res.winnerUid);
+        return res.gameState;
+      });
+    }
+  };
+
   const rematch = async (freshState: TState) => {
     setRoundCounter((c) => c + 1);
     if (mode === 'online' && room) {
@@ -102,6 +133,12 @@ export function useMultiplayerGameRoom<TState extends Record<string, unknown>>(p
       setLocalTurnUid(p1Uid);
       setLocalWinnerUid('');
       setLocalStatus('playing');
+    }
+  };
+
+  const cancelRoom = async () => {
+    if (mode === 'online' && room) {
+      await closeWaitingRoom(room.roomId);
     }
   };
 
@@ -115,8 +152,12 @@ export function useMultiplayerGameRoom<TState extends Record<string, unknown>>(p
     p2Uid,
     p1Name,
     p2Name,
+    isWaitingLobby,
+    isCancelled,
     isMyTurn: mode === 'online' ? status === 'playing' && currentTurnUid === user.uid : status === 'playing',
     pushState,
+    transactState,
     rematch,
+    cancelRoom,
   };
 }

@@ -1,10 +1,12 @@
 import {
   collection,
   doc,
+  getDoc,
   limit,
   onSnapshot,
   orderBy,
   query,
+  runTransaction,
   serverTimestamp,
   setDoc,
   Unsubscribe,
@@ -12,7 +14,7 @@ import {
   where,
 } from 'firebase/firestore';
 import { computeIslandLevelFromXp } from '../../data/islandCatalog';
-import { CoupleRoom, GameId, GameRoom, MatchRecord } from '../../types/duo';
+import { CoupleRoom, GameId, GameRoom, MatchRecord, UserProfile } from '../../types/duo';
 import { db, handleFirestoreError, OperationType } from '../firebase/config';
 
 function randomRoomCode(): string {
@@ -24,6 +26,19 @@ function randomRoomCode(): string {
     code += chars[bytes[i] % chars.length];
   }
   return `RM-${code}`;
+}
+
+export async function fetchRoomById<TState = Record<string, unknown>>(
+  roomId: string
+): Promise<GameRoom<TState> | null> {
+  const cleanId = roomId.trim().toUpperCase();
+  const path = `rooms/${cleanId}`;
+  try {
+    const snap = await getDoc(doc(db, 'rooms', cleanId));
+    return snap.exists() ? (snap.data() as GameRoom<TState>) : null;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
 }
 
 export async function createGameRoom<TState extends Record<string, unknown>>(
@@ -69,11 +84,35 @@ export async function joinGameRoom<TState extends Record<string, unknown>>(
   if (room.playerIds.includes(myUid)) return;
   const path = `rooms/${room.roomId}`;
   try {
-    await updateDoc(doc(db, 'rooms', room.roomId), {
-      playerIds: [room.hostUid, myUid],
-      status: 'playing',
-      currentTurnUid: room.currentTurnUid || room.hostUid,
-      gameState: updatedGameState ?? room.gameState,
+    await runTransaction(db, async (tx) => {
+      const ref = doc(db, 'rooms', room.roomId);
+      const snap = await tx.get(ref);
+      if (!snap.exists()) throw new Error('Room tidak ditemukan.');
+      const latest = snap.data() as GameRoom<TState>;
+      if (latest.playerIds.includes(myUid)) return;
+      if (latest.status !== 'waiting' || latest.playerIds.length >= 2) {
+        throw new Error('Room sudah penuh atau sudah selesai.');
+      }
+      tx.update(ref, {
+        playerIds: [latest.hostUid, myUid],
+        status: 'playing',
+        currentTurnUid: latest.currentTurnUid || latest.hostUid,
+        gameState: updatedGameState ?? latest.gameState,
+        updatedAt: serverTimestamp(),
+      });
+    });
+  } catch (error) {
+    if (error instanceof Error && error.message.includes('Room')) throw error;
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function closeWaitingRoom(roomId: string): Promise<void> {
+  const path = `rooms/${roomId}`;
+  try {
+    await updateDoc(doc(db, 'rooms', roomId), {
+      status: 'finished',
+      winnerUid: 'cancelled',
       updatedAt: serverTimestamp(),
     });
   } catch (error) {
@@ -145,6 +184,38 @@ export async function updateGameRoomState<TState extends Record<string, unknown>
   }
 }
 
+export async function mutateRoomTransaction<TState extends Record<string, unknown>>(
+  roomId: string,
+  mutator: (latest: GameRoom<TState>) => {
+    status?: 'waiting' | 'playing' | 'finished';
+    currentTurnUid?: string;
+    winnerUid?: string;
+    gameState: TState;
+  } | null
+): Promise<void> {
+  const path = `rooms/${roomId}`;
+  try {
+    await runTransaction(db, async (tx) => {
+      const ref = doc(db, 'rooms', roomId);
+      const snap = await tx.get(ref);
+      if (!snap.exists()) return;
+      const latest = snap.data() as GameRoom<TState>;
+      const next = mutator(latest);
+      if (!next) return;
+      const payload: Record<string, unknown> = {
+        gameState: next.gameState,
+        updatedAt: serverTimestamp(),
+      };
+      if (next.status) payload.status = next.status;
+      if (next.currentTurnUid !== undefined) payload.currentTurnUid = next.currentTurnUid;
+      if (next.winnerUid !== undefined) payload.winnerUid = next.winnerUid;
+      tx.update(ref, payload);
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
 export async function requestRoomRematch<TState extends Record<string, unknown>>(
   roomId: string,
   freshState: TState,
@@ -161,6 +232,32 @@ export async function requestRoomRematch<TState extends Record<string, unknown>>
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function incrementMyUserStats(
+  uid: string,
+  gameId: GameId,
+  didWin: boolean
+): Promise<void> {
+  const path = `users/${uid}`;
+  try {
+    await runTransaction(db, async (tx) => {
+      const ref = doc(db, 'users', uid);
+      const snap = await tx.get(ref);
+      if (!snap.exists()) return;
+      const u = snap.data() as UserProfile;
+      const patch: Record<string, unknown> = {
+        totalGames: (u.totalGames || 0) + 1,
+        totalWins: (u.totalWins || 0) + (didWin ? 1 : 0),
+        updatedAt: serverTimestamp(),
+      };
+      if (didWin && gameId === 'uno') patch.unoWins = (u.unoWins || 0) + 1;
+      if (didWin && gameId === 'ludo') patch.ludoWins = (u.ludoWins || 0) + 1;
+      tx.update(ref, patch);
+    });
+  } catch {
+    // non-fatal stats update
   }
 }
 
@@ -194,17 +291,23 @@ export async function recordCompletedMatch(params: {
     handleFirestoreError(error, OperationType.CREATE, matchPath);
   }
 
-  const nextXp = (couple.islandXp || 0) + rewardXp;
-  const nextLevel = computeIslandLevelFromXp(nextXp);
   const couplePath = `couples/${couple.coupleId}`;
   try {
-    await updateDoc(doc(db, 'couples', couple.coupleId), {
-      coins: (couple.coins || 0) + rewardCoins,
-      islandXp: nextXp,
-      islandLevel: Math.min(8, nextLevel),
-      totalGames: (couple.totalGames || 0) + 1,
-      totalWins: (couple.totalWins || 0) + 1,
-      updatedAt: serverTimestamp(),
+    await runTransaction(db, async (tx) => {
+      const ref = doc(db, 'couples', couple.coupleId);
+      const snap = await tx.get(ref);
+      if (!snap.exists()) return;
+      const latest = snap.data() as CoupleRoom;
+      const nextXp = (latest.islandXp || 0) + rewardXp;
+      const nextLevel = computeIslandLevelFromXp(nextXp);
+      tx.update(ref, {
+        coins: (latest.coins || 0) + rewardCoins,
+        islandXp: nextXp,
+        islandLevel: Math.min(8, nextLevel),
+        totalGames: (latest.totalGames || 0) + 1,
+        totalWins: (latest.totalWins || 0) + 1,
+        updatedAt: serverTimestamp(),
+      });
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, couplePath);

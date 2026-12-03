@@ -1,5 +1,6 @@
 import { ArrowLeft, RefreshCw } from 'lucide-react';
 import React, { useEffect, useState } from 'react';
+import { OnlineRoomLobby } from '../../components/Room/OnlineRoomLobby';
 import { audioEngine } from '../../services/audio/audioEngine';
 import { CoupleRoom, PlayMode, UserProfile } from '../../types/duo';
 import { useMultiplayerGameRoom } from '../shared/useMultiplayerRoom';
@@ -16,12 +17,37 @@ const SNACKS: SnackTile[] = [
   { id: 'strawberry', symbol: '🍓', name: 'Stroberi' },
   { id: 'croissant', symbol: '🥐', name: 'Croissant' },
 ];
-const BONUS_CAKE = { id: 'cake', symbol: '🍰', name: 'Kue Bonus' };
-const BAD_CHILI = { id: 'chili', symbol: '🌶️', name: 'Cabai Pedas' };
+const BONUS_CAKE: SnackTile = { id: 'cake', symbol: '🍰', name: 'Kue Bonus' };
+const BAD_CHILI: SnackTile = { id: 'chili', symbol: '🌶️', name: 'Cabai Pedas' };
 
 interface SnackRoomState extends Record<string, unknown> {
   scores: Record<string, number>;
-  done: Record<string, boolean>;
+  target: SnackTile;
+  board: SnackTile[];
+  waveId: number;
+  endsAt: number;
+  lastNote: string;
+}
+
+const DURATION_MS = 30_000;
+
+function rollSharedBoard(nextTarget: SnackTile): SnackTile[] {
+  const pool = [...SNACKS, BONUS_CAKE, BAD_CHILI];
+  const next: SnackTile[] = Array.from({ length: 9 }, () => pool[Math.floor(Math.random() * pool.length)]);
+  next[Math.floor(Math.random() * 9)] = nextTarget;
+  return next;
+}
+
+export function createInitialSnackAttackState(p1: string, p2: string): SnackRoomState {
+  const target = SNACKS[0];
+  return {
+    scores: { [p1]: 0, [p2]: 0 },
+    target,
+    board: rollSharedBoard(target),
+    waveId: 1,
+    endsAt: 0,
+    lastNote: 'Siapa tercepat tap camilan target yang muncul!',
+  };
 }
 
 interface Props {
@@ -43,112 +69,179 @@ export const SnackAttackGame: React.FC<Props> = ({
   onExit,
   onLocalMatchEnd,
 }) => {
-  const { room, state, status, p1Uid, p2Uid, p1Name, p2Name, pushState, rematch } =
-    useMultiplayerGameRoom<SnackRoomState>({
-      mode,
-      roomId,
-      gameId: 'snack-attack',
-      gameName: 'Snack Attack',
-      initialLocalState: { scores: { [user.uid]: 0, partner_local: 0 }, done: {} },
-      user,
-      partner,
-      couple,
-      onLocalMatchEnd,
-    });
-
-  const [target, setTarget] = useState<SnackTile>(SNACKS[0]);
-  const [board, setBoard] = useState<SnackTile[]>([]);
-  const [score, setScore] = useState(0);
-  const [timeLeft, setTimeLeft] = useState(25);
-  const [playing, setPlaying] = useState(true);
+  const {
+    room,
+    state,
+    status,
+    winnerUid,
+    p1Uid,
+    p2Uid,
+    p1Name,
+    p2Name,
+    isWaitingLobby,
+    isCancelled,
+    transactState,
+    rematch,
+    cancelRoom,
+  } = useMultiplayerGameRoom<SnackRoomState>({
+    mode,
+    roomId,
+    gameId: 'snack-attack',
+    gameName: 'Snack Attack',
+    initialLocalState: createInitialSnackAttackState(user.uid, 'partner_local'),
+    user,
+    partner,
+    couple,
+    onLocalMatchEnd,
+  });
 
   const pA = room?.playerIds[0] || p1Uid;
   const pB = room?.playerIds[1] || p2Uid;
+  const nameA = pA === user.uid ? p1Name : p2Name;
+  const nameB = pB === user.uid ? p1Name : p2Name;
 
-  const rollBoard = (nextTarget: SnackTile) => {
-    const pool = [...SNACKS, BONUS_CAKE, BAD_CHILI];
-    const next: SnackTile[] = Array.from({ length: 9 }, () => pool[Math.floor(Math.random() * pool.length)]);
-    next[Math.floor(Math.random() * 9)] = nextTarget;
-    setBoard(next);
-  };
+  const [nowMs, setNowMs] = useState(() => Date.now());
 
   useEffect(() => {
-    rollBoard(SNACKS[0]);
-  }, []);
-
-  useEffect(() => {
-    if (!playing) return;
-    const t = window.setInterval(() => {
-      setTimeLeft((s) => {
-        if (s <= 1) {
-          setPlaying(false);
-          return 0;
-        }
-        return s - 1;
-      });
-    }, 1000);
+    if (status !== 'playing') return;
+    const t = window.setInterval(() => setNowMs(Date.now()), 250);
     return () => window.clearInterval(t);
-  }, [playing]);
+  }, [status]);
 
+  // Host sets shared endsAt on game start
   useEffect(() => {
-    if (playing || status === 'finished' || !state) return;
-    if (mode === 'online' && room) {
-      const nextScores = { ...state.scores, [user.uid]: score };
-      const nextDone = { ...state.done, [user.uid]: true };
-      const allDone = room.playerIds.every((id) => nextDone[id]);
-      const winner = allDone
-        ? (nextScores[pA] || 0) === (nextScores[pB] || 0)
-          ? 'tie'
-          : (nextScores[pA] || 0) > (nextScores[pB] || 0)
-            ? pA
-            : pB
-        : '';
-      pushState({
-        status: allDone ? 'finished' : 'playing',
-        winnerUid: winner,
-        gameState: { scores: nextScores, done: nextDone },
-      });
-    } else {
-      const oppScore = 80;
-      pushState({
-        status: 'finished',
-        winnerUid: score >= oppScore ? pA : pB,
-        gameState: { scores: { [pA]: score, [pB]: oppScore }, done: { [pA]: true, [pB]: true } },
-      });
-    }
+    if (status !== 'playing' || !state) return;
+    if (state.endsAt && state.endsAt > 0) return;
+    if (mode === 'online' && room && room.hostUid !== user.uid) return;
+
+    transactState((latest, latestRoom) => {
+      if (latest.endsAt && latest.endsAt > 0) return null;
+      const a = latestRoom?.playerIds[0] || pA;
+      const b = latestRoom?.playerIds[1] || pB;
+      return {
+        gameState: {
+          ...latest,
+          scores: { [a]: latest.scores[a] || 0, [b]: latest.scores[b] || 0 },
+          endsAt: Date.now() + DURATION_MS,
+        },
+      };
+    });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [playing]);
+  }, [status, state?.endsAt, mode, room?.hostUid, user.uid]);
 
-  const handlePick = (tile: SnackTile) => {
-    if (!playing) return;
-    if (tile.id === target.id) {
-      audioEngine.playReward();
-      setScore((s) => s + 15);
-      const nextTarget = SNACKS[Math.floor(Math.random() * SNACKS.length)];
-      setTarget(nextTarget);
-      rollBoard(nextTarget);
-    } else if (tile.id === BONUS_CAKE.id) {
-      audioEngine.playReward();
-      setScore((s) => s + 25);
-      rollBoard(target);
-    } else if (tile.id === BAD_CHILI.id) {
-      audioEngine.playLose();
-      setScore((s) => Math.max(0, s - 10));
-      rollBoard(target);
-    } else {
-      audioEngine.playTap();
-      setScore((s) => Math.max(0, s - 3));
-    }
-  };
+  // Host checks timer end & same_device gentle bot rival
+  useEffect(() => {
+    if (status !== 'playing' || !state || !state.endsAt) return;
+    if (mode === 'online' && room && room.hostUid !== user.uid) return;
 
-  const handleRestart = () => {
-    setScore(0);
-    setTimeLeft(25);
-    setPlaying(true);
-    const t = SNACKS[0];
-    setTarget(t);
-    rollBoard(t);
-    rematch({ scores: { [pA]: 0, [pB]: 0 }, done: {} });
+    const id = window.setInterval(() => {
+      transactState((latest, latestRoom) => {
+        if (latestRoom && latestRoom.status !== 'playing') return null;
+        if (!latest.endsAt) return null;
+        const a = latestRoom?.playerIds[0] || pA;
+        const b = latestRoom?.playerIds[1] || pB;
+
+        if (Date.now() >= latest.endsAt) {
+          const sA = latest.scores[a] || 0;
+          const sB = latest.scores[b] || 0;
+          const winner = sA === sB ? 'tie' : sA > sB ? a : b;
+          return { status: 'finished', winnerUid: winner, gameState: latest };
+        }
+
+        if (mode === 'same_device' && Math.random() < 0.45) {
+          const nextTarget = SNACKS[Math.floor(Math.random() * SNACKS.length)];
+          return {
+            gameState: {
+              ...latest,
+              scores: { ...latest.scores, [b]: (latest.scores[b] || 0) + 15 },
+              target: nextTarget,
+              board: rollSharedBoard(nextTarget),
+              waveId: latest.waveId + 1,
+              lastNote: `${nameB} menyambar ${latest.target.symbol} (+15)!`,
+            },
+          };
+        }
+        return null;
+      });
+    }, 900);
+
+    return () => window.clearInterval(id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [status, state?.endsAt, mode, room?.hostUid, user.uid]);
+
+  if (isWaitingLobby || isCancelled) {
+    return (
+      <OnlineRoomLobby
+        gameName="Snack Attack"
+        roomId={room?.roomId || roomId}
+        hostUid={room?.hostUid}
+        user={user}
+        partner={partner}
+        isCancelled={isCancelled}
+        onCancelRoom={cancelRoom}
+        onExit={onExit}
+      />
+    );
+  }
+
+  if (!state) return null;
+
+  const myUid = mode === 'online' ? user.uid : pA;
+  const myName = myUid === pA ? nameA : nameB;
+  const timeLeft = state.endsAt ? Math.max(0, Math.ceil((state.endsAt - nowMs) / 1000)) : 30;
+  const scoreA = state.scores[pA] || 0;
+  const scoreB = state.scores[pB] || 0;
+
+  const handlePick = async (tile: SnackTile, waveAtTap: number) => {
+    if (status !== 'playing' || timeLeft === 0) return;
+
+    await transactState((latest, latestRoom) => {
+      if (latestRoom && latestRoom.status !== 'playing') return null;
+      if (latest.waveId !== waveAtTap) return null;
+
+      let delta = -3;
+      let nextTarget = latest.target;
+      let nextBoard = latest.board;
+      let nextWave = latest.waveId;
+      let note = `${myName} salah pilih (${tile.symbol} -3)`;
+
+      if (tile.id === latest.target.id) {
+        audioEngine.playReward();
+        delta = 15;
+        nextTarget = SNACKS[Math.floor(Math.random() * SNACKS.length)];
+        nextBoard = rollSharedBoard(nextTarget);
+        nextWave += 1;
+        note = `${myName} tercepat menyambar ${tile.symbol} (+15)!`;
+      } else if (tile.id === BONUS_CAKE.id) {
+        audioEngine.playReward();
+        delta = 25;
+        nextBoard = rollSharedBoard(latest.target);
+        nextWave += 1;
+        note = `${myName} dapat Kue Bonus ${tile.symbol} (+25)!`;
+      } else if (tile.id === BAD_CHILI.id) {
+        audioEngine.playLose();
+        delta = -10;
+        nextBoard = rollSharedBoard(latest.target);
+        nextWave += 1;
+        note = `${myName} kepedasan ${tile.symbol} (-10)!`;
+      } else {
+        audioEngine.playTap();
+      }
+
+      return {
+        gameState: {
+          ...latest,
+          scores: {
+            ...latest.scores,
+            [myUid]: Math.max(0, (latest.scores[myUid] || 0) + delta),
+          },
+          target: nextTarget,
+          board: nextBoard,
+          waveId: nextWave,
+          lastNote: note,
+        },
+      };
+    });
   };
 
   return (
@@ -164,7 +257,10 @@ export const SnackAttackGame: React.FC<Props> = ({
         </button>
         <div className="text-center">
           <h2 className="font-display font-bold text-lg text-[#2B2130]">Snack Attack</h2>
-          <p className="text-xs text-[#6E5F74] tabular-nums">Skor: {score}</p>
+          <p className="text-xs text-[#6E5F74] tabular-nums">
+            <span className="font-bold text-[#E8624D]">{nameA}</span>: {scoreA} ·{' '}
+            <span className="font-bold text-[#6C4D8B]">{nameB}</span>: {scoreB}
+          </p>
         </div>
         <div className="text-xs font-mono font-bold px-3 py-2 rounded-xl bg-[#FFEAD9] text-[#A84E24] tabular-nums">
           {timeLeft}d
@@ -172,20 +268,21 @@ export const SnackAttackGame: React.FC<Props> = ({
       </div>
 
       <div className="bg-white rounded-3xl p-5 shadow-sm border border-[#2B2130]/10">
-        <div className="p-3.5 rounded-2xl bg-[#FFF9F2] flex items-center justify-between mb-4">
-          <span className="text-sm font-semibold text-[#2B2130]">Target Menu:</span>
+        <div className="p-3.5 rounded-2xl bg-[#FFF9F2] flex items-center justify-between mb-2">
+          <span className="text-sm font-semibold text-[#2B2130]">Target Rebutan:</span>
           <span className="font-display font-bold text-lg text-[#B9422E]">
-            {target.symbol} {target.name} (+15)
+            {state.target.symbol} {state.target.name} (+15)
           </span>
         </div>
+        <p className="text-xs text-center font-medium text-[#6E5F74] mb-4">{state.lastNote}</p>
 
         <div className="grid grid-cols-3 gap-3 max-w-xs mx-auto">
-          {board.map((tile, idx) => (
+          {state.board.map((tile, idx) => (
             <button
-              key={idx}
+              key={`${state.waveId}-${idx}`}
               type="button"
-              disabled={!playing}
-              onClick={() => handlePick(tile)}
+              disabled={status !== 'playing' || timeLeft === 0}
+              onClick={() => handlePick(tile, state.waveId)}
               className="aspect-square rounded-2xl bg-[#FFF9F2] border border-[#2B2130]/10 flex flex-col items-center justify-center hover:bg-[#FFEAD9] active:scale-90 transition-transform"
             >
               <span className="text-3xl">{tile.symbol}</span>
@@ -194,14 +291,21 @@ export const SnackAttackGame: React.FC<Props> = ({
           ))}
         </div>
 
-        {!playing && (
+        {status === 'finished' && (
           <div className="mt-5 text-center">
             <p className="font-display font-bold text-base text-[#2B2130]">
-              {p1Name}: {score} poin · {p2Name}: {state?.scores[pB] ?? 80} poin
+              {winnerUid === 'tie'
+                ? 'Seri! Sama-sama jago berburu camilan!'
+                : winnerUid === pA
+                  ? `${nameA} Menang Berburu Camilan!`
+                  : `${nameB} Menang Berburu Camilan!`}
+            </p>
+            <p className="text-xs text-[#6E5F74] mt-1 tabular-nums">
+              {nameA}: {scoreA} poin · {nameB}: {scoreB} poin
             </p>
             <button
               type="button"
-              onClick={handleRestart}
+              onClick={() => rematch(createInitialSnackAttackState(pA, pB))}
               className="mt-3 min-h-[44px] px-5 py-2 rounded-2xl bg-[#FF7F6B] text-white font-display font-bold text-sm inline-flex items-center gap-2"
             >
               <RefreshCw className="w-4 h-4" />

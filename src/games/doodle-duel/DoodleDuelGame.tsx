@@ -1,5 +1,6 @@
 import { ArrowLeft, Eraser, Pencil, RefreshCw, Send, Trash2 } from 'lucide-react';
 import React, { useEffect, useRef, useState } from 'react';
+import { OnlineRoomLobby } from '../../components/Room/OnlineRoomLobby';
 import { DOODLE_WORDS } from '../../data/questionsAndChallenges';
 import { audioEngine } from '../../services/audio/audioEngine';
 import { CoupleRoom, PlayMode, UserProfile } from '../../types/duo';
@@ -11,6 +12,13 @@ interface StrokeSegment {
   points: number[];
 }
 
+interface GuessMessage {
+  uid: string;
+  name: string;
+  text: string;
+  correct: boolean;
+}
+
 interface DoodleState extends Record<string, unknown> {
   round: number;
   drawerIndex: 0 | 1;
@@ -18,10 +26,12 @@ interface DoodleState extends Record<string, unknown> {
   strokes: StrokeSegment[];
   scores: Record<string, number>;
   guessedCorrectly: boolean;
-  lastGuessFeedback: string;
+  guesses: GuessMessage[];
+  roundEndsAt: number;
 }
 
 const PALETTE = ['#2B2130', '#FF7F6B', '#6C4D8B', '#389E6B', '#3B82C4', '#EAB308', '#FFF9F2'];
+const ROUND_MS = 60_000;
 
 export function createInitialDoodleState(p1: string, p2: string): DoodleState {
   const word = DOODLE_WORDS[Math.floor(Math.random() * DOODLE_WORDS.length)];
@@ -32,7 +42,8 @@ export function createInitialDoodleState(p1: string, p2: string): DoodleState {
     strokes: [],
     scores: { [p1]: 0, [p2]: 0 },
     guessedCorrectly: false,
-    lastGuessFeedback: '',
+    guesses: [],
+    roundEndsAt: 0,
   };
 }
 
@@ -58,27 +69,43 @@ export const DoodleDuelGame: React.FC<Props> = ({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const drawingRef = useRef(false);
   const activePointsRef = useRef<number[]>([]);
+  const lastFlushRef = useRef<number>(0);
+
   const [brushColor, setBrushColor] = useState('#2B2130');
   const [brushSize, setBrushSize] = useState(5);
   const [eraser, setEraser] = useState(false);
   const [guessInput, setGuessInput] = useState('');
-  const [secondsLeft, setSecondsLeft] = useState(60);
+  const [nowMs, setNowMs] = useState(() => Date.now());
 
-  const { room, state, status, p1Uid, p2Uid, p1Name, p2Name, pushState, rematch } =
-    useMultiplayerGameRoom<DoodleState>({
-      mode,
-      roomId,
-      gameId: 'doodle-duel',
-      gameName: 'Doodle Duel',
-      initialLocalState: createInitialDoodleState(user.uid, 'partner_local'),
-      user,
-      partner,
-      couple,
-      onLocalMatchEnd,
-    });
+  const {
+    room,
+    state,
+    status,
+    p1Uid,
+    p2Uid,
+    p1Name,
+    p2Name,
+    isWaitingLobby,
+    isCancelled,
+    transactState,
+    rematch,
+    cancelRoom,
+  } = useMultiplayerGameRoom<DoodleState>({
+    mode,
+    roomId,
+    gameId: 'doodle-duel',
+    gameName: 'Doodle Duel',
+    initialLocalState: createInitialDoodleState(user.uid, 'partner_local'),
+    user,
+    partner,
+    couple,
+    onLocalMatchEnd,
+  });
 
   const pA = room?.playerIds[0] || p1Uid;
   const pB = room?.playerIds[1] || p2Uid;
+  const nameA = pA === user.uid ? p1Name : p2Name;
+  const nameB = pB === user.uid ? p1Name : p2Name;
 
   // Render synced strokes onto HTML5 canvas
   useEffect(() => {
@@ -105,25 +132,55 @@ export const DoodleDuelGame: React.FC<Props> = ({
     }
   }, [state]);
 
-  // Round timer
+  // Synced round timer tick
   useEffect(() => {
-    setSecondsLeft(60);
-  }, [state?.round]);
-
-  useEffect(() => {
-    if (status !== 'playing' || !state || state.guessedCorrectly) return;
-    const id = window.setInterval(() => {
-      setSecondsLeft((s) => (s > 0 ? s - 1 : 0));
-    }, 1000);
+    if (status !== 'playing') return;
+    const id = window.setInterval(() => setNowMs(Date.now()), 500);
     return () => window.clearInterval(id);
-  }, [status, state?.guessedCorrectly, state]);
+  }, [status]);
+
+  // Set roundEndsAt once playing begins
+  useEffect(() => {
+    if (status !== 'playing' || !state) return;
+    if (state.roundEndsAt && state.roundEndsAt > 0) return;
+    if (mode === 'online' && room && room.hostUid !== user.uid) return;
+
+    transactState((latest) => {
+      if (latest.roundEndsAt && latest.roundEndsAt > 0) return null;
+      return {
+        gameState: {
+          ...latest,
+          roundEndsAt: Date.now() + ROUND_MS,
+        },
+      };
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [status, state?.roundEndsAt, state?.round, mode, room?.hostUid, user.uid]);
+
+  if (isWaitingLobby || isCancelled) {
+    return (
+      <OnlineRoomLobby
+        gameName="Doodle Duel"
+        roomId={room?.roomId || roomId}
+        hostUid={room?.hostUid}
+        user={user}
+        partner={partner}
+        isCancelled={isCancelled}
+        onCancelRoom={cancelRoom}
+        onExit={onExit}
+      />
+    );
+  }
 
   if (!state) return null;
 
   const drawerUid = state.drawerIndex === 0 ? pA : pB;
   const guesserUid = state.drawerIndex === 0 ? pB : pA;
+  const drawerName = drawerUid === pA ? nameA : nameB;
+  const guesserName = guesserUid === pA ? nameA : nameB;
   const isDrawer = mode === 'same_device' ? true : user.uid === drawerUid;
   const isGuesser = mode === 'same_device' ? true : user.uid === guesserUid;
+  const secondsLeft = state.roundEndsAt ? Math.max(0, Math.ceil((state.roundEndsAt - nowMs) / 1000)) : 60;
 
   const getCoords = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const canvas = canvasRef.current;
@@ -134,11 +191,33 @@ export const DoodleDuelGame: React.FC<Props> = ({
     return [x, y];
   };
 
+  const flushActivePoints = async (keepLastPoint: boolean) => {
+    const pts = activePointsRef.current;
+    if (pts.length < 4) {
+      if (!keepLastPoint) activePointsRef.current = [];
+      return;
+    }
+    const seg: StrokeSegment = {
+      color: eraser ? '#FFF9F2' : brushColor,
+      size: eraser ? brushSize * 2 : brushSize,
+      points: pts.slice(0, 120),
+    };
+    activePointsRef.current = keepLastPoint ? pts.slice(-2) : [];
+
+    await transactState((latest) => ({
+      gameState: {
+        ...latest,
+        strokes: [...latest.strokes.slice(-70), seg],
+      },
+    }));
+  };
+
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if (!isDrawer || status !== 'playing' || state.guessedCorrectly) return;
+    if (!isDrawer || status !== 'playing' || state.guessedCorrectly || secondsLeft === 0) return;
     drawingRef.current = true;
     const [x, y] = getCoords(e);
     activePointsRef.current = [x, y];
+    lastFlushRef.current = Date.now();
     e.currentTarget.setPointerCapture(e.pointerId);
   };
 
@@ -158,83 +237,87 @@ export const DoodleDuelGame: React.FC<Props> = ({
       ctx.stroke();
     }
     pts.push(x, y);
+
+    // Live stroke streaming every ~200ms in online mode
+    if (mode === 'online' && Date.now() - lastFlushRef.current >= 200 && pts.length >= 4) {
+      lastFlushRef.current = Date.now();
+      flushActivePoints(true);
+    }
   };
 
   const handlePointerUp = async () => {
     if (!drawingRef.current) return;
     drawingRef.current = false;
-    const pts = activePointsRef.current;
-    activePointsRef.current = [];
-    if (pts.length < 2) return;
-
-    const seg: StrokeSegment = {
-      color: eraser ? '#FFF9F2' : brushColor,
-      size: eraser ? brushSize * 2 : brushSize,
-      points: pts.slice(0, 120),
-    };
-    const nextStrokes = [...state.strokes.slice(-55), seg];
-    await pushState({ gameState: { ...state, strokes: nextStrokes } });
+    await flushActivePoints(false);
   };
 
   const handleClearCanvas = async () => {
     if (!isDrawer) return;
-    await pushState({ gameState: { ...state, strokes: [] } });
+    await transactState((latest) => ({ gameState: { ...latest, strokes: [] } }));
   };
 
   const handleSubmitGuess = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!isGuesser || !guessInput.trim() || state.guessedCorrectly) return;
-    const attempt = guessInput.trim().toLowerCase();
-    const target = state.secretWord.toLowerCase();
+    if (!isGuesser || !guessInput.trim() || state.guessedCorrectly || secondsLeft === 0) return;
+    const rawGuess = guessInput.trim();
+    const attempt = rawGuess.toLowerCase();
     setGuessInput('');
 
-    if (attempt === target) {
-      audioEngine.playReward();
-      const speedBonus = Math.max(10, Math.round(secondsLeft / 2) + 15);
-      await pushState({
+    await transactState((latest) => {
+      if (latest.guessedCorrectly) return null;
+      const correct = attempt === latest.secretWord.toLowerCase();
+      if (correct) audioEngine.playReward();
+      else audioEngine.playTap();
+
+      const remSec = latest.roundEndsAt ? Math.max(0, Math.ceil((latest.roundEndsAt - Date.now()) / 1000)) : 30;
+      const speedBonus = Math.max(10, Math.round(remSec / 2) + 15);
+      const nextGuesses = [
+        ...(latest.guesses || []).slice(-6),
+        { uid: guesserUid, name: guesserName, text: rawGuess, correct },
+      ];
+
+      return {
         gameState: {
-          ...state,
-          guessedCorrectly: true,
-          scores: {
-            ...state.scores,
-            [guesserUid]: (state.scores[guesserUid] || 0) + speedBonus,
-            [drawerUid]: (state.scores[drawerUid] || 0) + 15,
-          },
-          lastGuessFeedback: `Benar! "${state.secretWord}" (+${speedBonus} poin)`,
+          ...latest,
+          guessedCorrectly: correct,
+          guesses: nextGuesses,
+          scores: correct
+            ? {
+                ...latest.scores,
+                [guesserUid]: (latest.scores[guesserUid] || 0) + speedBonus,
+                [drawerUid]: (latest.scores[drawerUid] || 0) + 15,
+              }
+            : latest.scores,
         },
-      });
-    } else {
-      audioEngine.playTap();
-      await pushState({
-        gameState: {
-          ...state,
-          lastGuessFeedback: `"${attempt}" belum tepat, coba lagi!`,
-        },
-      });
-    }
+      };
+    });
   };
 
   const handleNextRound = async () => {
-    if (state.round >= 4) {
-      const sA = state.scores[pA] || 0;
-      const sB = state.scores[pB] || 0;
-      const winner = sA === sB ? 'tie' : sA > sB ? pA : pB;
-      await pushState({ status: 'finished', winnerUid: winner, gameState: state });
-      return;
-    }
-    const nextWord = DOODLE_WORDS[(DOODLE_WORDS.indexOf(state.secretWord) + 3) % DOODLE_WORDS.length];
-    await pushState({
-      gameState: {
-        ...state,
-        round: state.round + 1,
-        drawerIndex: state.drawerIndex === 0 ? 1 : 0,
-        secretWord: nextWord,
-        strokes: [],
-        guessedCorrectly: false,
-        lastGuessFeedback: '',
-      },
+    await transactState((latest) => {
+      if (latest.round >= 4) {
+        const sA = latest.scores[pA] || 0;
+        const sB = latest.scores[pB] || 0;
+        const winner = sA === sB ? 'tie' : sA > sB ? pA : pB;
+        return { status: 'finished', winnerUid: winner, gameState: latest };
+      }
+      const nextWord = DOODLE_WORDS[(DOODLE_WORDS.indexOf(latest.secretWord) + 3) % DOODLE_WORDS.length];
+      return {
+        gameState: {
+          ...latest,
+          round: latest.round + 1,
+          drawerIndex: latest.drawerIndex === 0 ? 1 : 0,
+          secretWord: nextWord,
+          strokes: [],
+          guessedCorrectly: false,
+          guesses: [],
+          roundEndsAt: Date.now() + ROUND_MS,
+        },
+      };
     });
   };
+
+  const guesses = state.guesses || [];
 
   return (
     <div className="max-w-3xl mx-auto pb-8">
@@ -250,7 +333,7 @@ export const DoodleDuelGame: React.FC<Props> = ({
         <div className="text-center">
           <h2 className="font-display font-bold text-lg text-[#2B2130]">Doodle Duel</h2>
           <p className="text-xs text-[#6E5F74] tabular-nums">
-            Ronde {state.round}/4 · {p1Name}: {state.scores[pA] || 0} · {p2Name}: {state.scores[pB] || 0}
+            Ronde {state.round}/4 · {nameA}: {state.scores[pA] || 0} · {nameB}: {state.scores[pB] || 0}
           </p>
         </div>
         <div className="text-xs font-mono font-bold px-3 py-2 rounded-xl bg-[#E5D9F8] text-[#4C3268] tabular-nums">
@@ -262,7 +345,7 @@ export const DoodleDuelGame: React.FC<Props> = ({
         <div className="bg-white rounded-3xl p-6 text-center shadow-sm border border-[#2B2130]/10">
           <h3 className="font-display font-extrabold text-2xl text-[#2B2130]">Doodle Duel Selesai!</h3>
           <p className="text-sm text-[#6E5F74] mt-2 tabular-nums">
-            {p1Name}: {state.scores[pA] || 0} poin · {p2Name}: {state.scores[pB] || 0} poin
+            {nameA}: {state.scores[pA] || 0} poin · {nameB}: {state.scores[pB] || 0} poin
           </p>
           <button
             type="button"
@@ -277,7 +360,7 @@ export const DoodleDuelGame: React.FC<Props> = ({
         <div className="bg-white rounded-3xl p-4 sm:p-5 shadow-sm border border-[#2B2130]/10">
           <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
             <div className="text-sm font-semibold text-[#2B2130]">
-              Pelukis: <span className="text-[#6C4D8B]">{drawerUid === pA ? p1Name : p2Name}</span>
+              Pelukis: <span className="text-[#6C4D8B]">{drawerName}</span>
             </div>
             {isDrawer ? (
               <div className="text-sm font-display font-bold text-[#B9422E] bg-[#FFE2CE] px-3 py-1 rounded-xl">
@@ -285,7 +368,7 @@ export const DoodleDuelGame: React.FC<Props> = ({
               </div>
             ) : (
               <div className="text-xs font-mono text-[#6E5F74]">
-                Petunjuk: {state.secretWord.length} huruf
+                Petunjuk: {state.secretWord.length} huruf ({state.secretWord[0].toUpperCase()}...)
               </div>
             )}
           </div>
@@ -300,7 +383,6 @@ export const DoodleDuelGame: React.FC<Props> = ({
             className="w-full aspect-[560/340] rounded-2xl border-2 border-[#2B2130]/15 touch-none bg-[#FFF9F2] cursor-crosshair"
           />
 
-          {/* Drawing Tools */}
           {isDrawer && (
             <div className="flex flex-wrap items-center justify-between gap-3 mt-3 pt-3 border-t border-[#2B2130]/10">
               <div className="flex items-center gap-1.5">
@@ -356,19 +438,39 @@ export const DoodleDuelGame: React.FC<Props> = ({
             </div>
           )}
 
-          {/* Guessing Input */}
+          {guesses.length > 0 && (
+            <div className="mt-3 flex flex-wrap gap-1.5">
+              {guesses.map((g, idx) => (
+                <span
+                  key={idx}
+                  className={`text-xs px-2.5 py-1 rounded-xl font-medium ${
+                    g.correct ? 'bg-[#E4F3EA] text-[#1D593A] font-bold' : 'bg-[#FDF1E8] text-[#6E5F74]'
+                  }`}
+                >
+                  {g.name}: {g.text} {g.correct ? '✓' : ''}
+                </span>
+              ))}
+            </div>
+          )}
+
           <form onSubmit={handleSubmitGuess} className="mt-4 flex items-center gap-2">
             <input
               type="text"
               value={guessInput}
-              disabled={!isGuesser || state.guessedCorrectly}
+              disabled={!isGuesser || state.guessedCorrectly || secondsLeft === 0}
               onChange={(e) => setGuessInput(e.target.value)}
-              placeholder={state.guessedCorrectly ? 'Tertebak!' : 'Ketik tebakan gambar di sini...'}
+              placeholder={
+                state.guessedCorrectly
+                  ? 'Tertebak!'
+                  : isGuesser
+                    ? 'Ketik tebakan gambar di sini...'
+                    : `Menunggu tebakan ${guesserName}...`
+              }
               className="flex-1 min-h-[44px] px-4 rounded-2xl bg-[#FFF9F2] border border-[#2B2130]/15 text-sm focus:outline-none focus:border-[#FF7F6B]"
             />
             <button
               type="submit"
-              disabled={!isGuesser || state.guessedCorrectly || !guessInput.trim()}
+              disabled={!isGuesser || state.guessedCorrectly || secondsLeft === 0 || !guessInput.trim()}
               className="min-h-[44px] px-4 rounded-2xl bg-[#FF7F6B] text-white font-display font-bold text-sm flex items-center gap-1.5 disabled:opacity-45"
             >
               <Send className="w-4 h-4" />
@@ -376,20 +478,20 @@ export const DoodleDuelGame: React.FC<Props> = ({
             </button>
           </form>
 
-          {(state.lastGuessFeedback || state.guessedCorrectly || secondsLeft === 0) && (
-            <div className="mt-3 flex items-center justify-between gap-3 text-sm">
+          {(state.guessedCorrectly || secondsLeft === 0) && (
+            <div className="mt-3 flex items-center justify-between gap-3 text-sm pt-3 border-t border-[#2B2130]/10">
               <span className="font-medium text-[#2B2130]">
-                {state.lastGuessFeedback || (secondsLeft === 0 ? `Waktu habis! Jawabannya: ${state.secretWord}` : '')}
+                {state.guessedCorrectly
+                  ? `Hebat! Jawabannya memang "${state.secretWord}"!`
+                  : `Waktu habis! Jawabannya adalah "${state.secretWord}".`}
               </span>
-              {(state.guessedCorrectly || secondsLeft === 0) && (
-                <button
-                  type="button"
-                  onClick={handleNextRound}
-                  className="min-h-[40px] px-4 rounded-xl bg-[#6C4D8B] text-white font-bold text-xs whitespace-nowrap"
-                >
-                  {state.round >= 4 ? 'Lihat Skor Akhir' : 'Ronde Berikutnya'}
-                </button>
-              )}
+              <button
+                type="button"
+                onClick={handleNextRound}
+                className="min-h-[40px] px-4 rounded-xl bg-[#6C4D8B] text-white font-bold text-xs whitespace-nowrap"
+              >
+                {state.round >= 4 ? 'Lihat Skor Akhir' : 'Ronde Berikutnya'}
+              </button>
             </div>
           )}
         </div>

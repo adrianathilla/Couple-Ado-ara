@@ -1,8 +1,14 @@
 import confetti from 'canvas-confetti';
 import { AlertCircle, ArrowLeft, Check, RefreshCw, ShieldAlert, Sparkles } from 'lucide-react';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { OnlineRoomLobby } from '../../components/Room/OnlineRoomLobby';
 import { audioEngine } from '../../services/audio/audioEngine';
-import { recordCompletedMatch, subscribeRoom } from '../../services/multiplayer/multiplayerService';
+import {
+  closeWaitingRoom,
+  incrementMyUserStats,
+  recordCompletedMatch,
+  subscribeRoom,
+} from '../../services/multiplayer/multiplayerService';
 import { CoupleRoom, GameRoom, PlayMode, UserProfile } from '../../types/duo';
 import { UnoCardView } from './UnoComponents/UnoCardView';
 import { applyPlayCardMove, dealUnoMatch, drawNFromDeck } from './UnoEngine';
@@ -56,6 +62,7 @@ export const UnoGame: React.FC<UnoGameProps> = ({
   const [localVsBot, setLocalVsBot] = useState(true);
 
   const recordedRoundRef = useRef<string>('');
+  const claimingGiftRef = useRef<boolean>(false);
 
   // Initialize local game
   const startLocalMatch = () => {
@@ -92,18 +99,39 @@ export const UnoGame: React.FC<UnoGameProps> = ({
     };
   }, [mode, roomId, user.uid]);
 
+  // Clear local UI prompts if turn changes or round changes
+  useEffect(() => {
+    if (mode === 'online' && room && room.currentTurnUid !== user.uid) {
+      setDrawnPlayableId(null);
+      setPendingWildCardId(null);
+    }
+  }, [mode, room, user.uid]);
+
   // Claim pending gift cards (Draw 2 / Draw 4 / Penalty / Rematch reset)
   useEffect(() => {
-    if (mode !== 'online' || !room) return;
-    const gift = room.gameState.pendingGiftCards as { toUid: string; cards: UnoCard[]; isRematchReset?: boolean } | undefined;
-    if (gift && gift.toUid === user.uid && gift.cards?.length) {
-      claimPendingGiftCards(room, user.uid, myHand);
-    }
-  }, [mode, room, user.uid, myHand]);
+    if (mode !== 'online' || !room || claimingGiftRef.current) return;
+    const gifts = Array.isArray(room.gameState.pendingGifts) ? room.gameState.pendingGifts : [];
+    const hasMyGift = gifts.some((g) => g.toUid === user.uid && g.cards?.length);
+    if (!hasMyGift) return;
+
+    claimingGiftRef.current = true;
+    claimPendingGiftCards(room.roomId, user.uid).finally(() => {
+      claimingGiftRef.current = false;
+    });
+  }, [mode, room, user.uid]);
 
   // Record online match finish once
   useEffect(() => {
-    if (mode !== 'online' || !room || room.status !== 'finished' || !room.winnerUid || !couple) return;
+    if (
+      mode !== 'online' ||
+      !room ||
+      room.status !== 'finished' ||
+      !room.winnerUid ||
+      room.winnerUid === 'cancelled' ||
+      !couple
+    ) {
+      return;
+    }
     const key = `${room.roomId}_${room.gameState.roundNumber}`;
     if (recordedRoundRef.current === key) return;
     recordedRoundRef.current = key;
@@ -114,6 +142,8 @@ export const UnoGame: React.FC<UnoGameProps> = ({
     } else {
       audioEngine.playLose();
     }
+
+    incrementMyUserStats(user.uid, 'uno', room.winnerUid === user.uid).catch(() => {});
 
     if (room.hostUid === user.uid) {
       const winnerName =
@@ -292,11 +322,9 @@ export const UnoGame: React.FC<UnoGameProps> = ({
       setBusy(true);
       try {
         audioEngine.playCard();
-        const drawn = await drawOneOnlineUnoCard(room, user.uid, myHand, user.nickname);
-        if (drawn && canPlayUnoCard(drawn, room.gameState.discardTop, room.gameState.activeColor)) {
-          setDrawnPlayableId(drawn.id);
-        } else {
-          await passOnlineUnoTurn(room, opponentUid, user.nickname);
+        const { drawnCard, isPlayable } = await drawOneOnlineUnoCard(room.roomId, user.uid, user.nickname);
+        if (drawnCard && isPlayable) {
+          setDrawnPlayableId(drawnCard.id);
         }
       } catch (err) {
         setErrorMsg(err instanceof Error ? err.message : 'Gagal mengambil kartu.');
@@ -336,7 +364,7 @@ export const UnoGame: React.FC<UnoGameProps> = ({
     if (mode === 'online' && room) {
       setBusy(true);
       try {
-        await passOnlineUnoTurn(room, opponentUid, user.nickname);
+        await passOnlineUnoTurn(room.roomId, user.uid, user.nickname);
       } finally {
         setBusy(false);
       }
@@ -350,7 +378,7 @@ export const UnoGame: React.FC<UnoGameProps> = ({
     if (!activePublic) return;
     audioEngine.playUnoShout();
     if (mode === 'online' && room) {
-      await shoutOnlineUno(room, user.uid, user.nickname);
+      await shoutOnlineUno(room.roomId, user.uid, user.nickname);
       return;
     }
     setLocalPublic({
@@ -365,7 +393,7 @@ export const UnoGame: React.FC<UnoGameProps> = ({
     if (!activePublic || activePublic.unoVulnerableUid !== opponentUid) return;
     audioEngine.playUnoShout();
     if (mode === 'online' && room) {
-      await challengeOnlineUnoPenalty(room, opponentUid, user.nickname);
+      await challengeOnlineUnoPenalty(room.roomId, opponentUid, user.nickname);
       return;
     }
     const drawRes = drawNFromDeck(activePublic.drawPile, activePublic.discardHistory, activePublic.discardTop, 2);
@@ -404,7 +432,29 @@ export const UnoGame: React.FC<UnoGameProps> = ({
         </div>
         <p className="font-display font-bold text-lg text-[#2B2130]">Menghubungkan meja UNO...</p>
         <p className="text-sm text-[#6E5F74] mt-1">Menyinkronkan kartu aman dari server.</p>
+        <button
+          type="button"
+          onClick={onExit}
+          className="mt-4 min-h-[44px] px-4 py-2 rounded-2xl bg-white border border-[#2B2130]/10 text-sm font-semibold"
+        >
+          Kembali
+        </button>
       </div>
+    );
+  }
+
+  if (mode === 'online' && room && (room.status === 'waiting' || (room.status === 'finished' && room.winnerUid === 'cancelled'))) {
+    return (
+      <OnlineRoomLobby
+        gameName="UNO Online"
+        roomId={room.roomId}
+        hostUid={room.hostUid}
+        user={user}
+        partner={partner}
+        isCancelled={room.status === 'finished' && room.winnerUid === 'cancelled'}
+        onCancelRoom={() => closeWaitingRoom(room.roomId)}
+        onExit={onExit}
+      />
     );
   }
 
@@ -447,23 +497,11 @@ export const UnoGame: React.FC<UnoGameProps> = ({
             {localVsBot ? 'Mode: Vs Bot' : 'Mode: 2 Orang'}
           </button>
         ) : (
-          <div className="text-xs font-mono font-bold text-[#6C4D8B] bg-[#E5D9F8] px-3 py-2 rounded-xl whitespace-nowrap shrink-0">
-            {room?.status === 'waiting' ? 'Menunggu Pasangan' : 'Tersinkron'}
+          <div className="text-xs font-mono font-bold text-emerald-700 bg-emerald-100 px-3 py-2 rounded-xl whitespace-nowrap shrink-0">
+            Live Tersinkron
           </div>
         )}
       </div>
-
-      {/* Waiting for partner overlay in online mode */}
-      {mode === 'online' && room?.status === 'waiting' && (
-        <div className="mb-4 p-4 rounded-3xl bg-[#FFE2CE] border border-[#FF7F6B]/30 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div>
-            <p className="font-display font-bold text-[#2B2130]">Menunggu pasangan bergabung ke meja</p>
-            <p className="text-sm text-[#6E5F74]">
-              Bagikan kode room <span className="font-mono font-bold text-[#B9422E]">{room.roomId}</span> atau pasanganmu bisa langsung masuk dari halaman Home / Games.
-            </p>
-          </div>
-        </div>
-      )}
 
       {errorMsg && (
         <div className="mb-3 p-3 rounded-2xl bg-red-50 border border-red-200 text-red-700 text-sm flex items-center gap-2">

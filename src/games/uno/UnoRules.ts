@@ -23,6 +23,13 @@ export interface UnoCard {
   value: UnoValue;
 }
 
+export interface UnoPendingGift {
+  id: string;
+  toUid: string;
+  cards: UnoCard[];
+  isRematchReset?: boolean;
+}
+
 export interface UnoPublicState extends Record<string, unknown> {
   discardTop: UnoCard;
   activeColor: UnoColor;
@@ -31,6 +38,7 @@ export interface UnoPublicState extends Record<string, unknown> {
   handCounts: Record<string, number>;
   unoCalled: Record<string, boolean>;
   unoVulnerableUid: string | null;
+  pendingGifts?: UnoPendingGift[];
   lastAction: string;
   roundNumber: number;
 }

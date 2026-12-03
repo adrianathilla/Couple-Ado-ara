@@ -1,5 +1,6 @@
 import { ArrowLeft, HeartHandshake, RefreshCw } from 'lucide-react';
 import React, { useState } from 'react';
+import { OnlineRoomLobby } from '../../components/Room/OnlineRoomLobby';
 import { HEART_CONNECTION_PROMPTS } from '../../data/questionsAndChallenges';
 import { audioEngine } from '../../services/audio/audioEngine';
 import { CoupleRoom, PlayMode, UserProfile } from '../../types/duo';
@@ -34,23 +35,53 @@ export const HeartConnectionGame: React.FC<Props> = ({
   onLocalMatchEnd,
 }) => {
   const [localSubTurn, setLocalSubTurn] = useState<'p1' | 'p2'>('p1');
-  const { room, state, status, p1Uid, p2Uid, p1Name, p2Name, pushState, rematch } =
-    useMultiplayerGameRoom<HeartState>({
-      mode,
-      roomId,
-      gameId: 'heart-connection',
-      gameName: 'Heart Connection',
-      initialLocalState: createInitialHeartState(),
-      user,
-      partner,
-      couple,
-      onLocalMatchEnd,
-    });
+  const {
+    room,
+    state,
+    status,
+    p1Uid,
+    p2Uid,
+    p1Name,
+    p2Name,
+    isWaitingLobby,
+    isCancelled,
+    transactState,
+    rematch,
+    cancelRoom,
+  } = useMultiplayerGameRoom<HeartState>({
+    mode,
+    roomId,
+    gameId: 'heart-connection',
+    gameName: 'Heart Connection',
+    initialLocalState: createInitialHeartState(),
+    user,
+    partner,
+    couple,
+    onLocalMatchEnd,
+  });
+
+  if (isWaitingLobby || isCancelled) {
+    return (
+      <OnlineRoomLobby
+        gameName="Heart Connection"
+        roomId={room?.roomId || roomId}
+        hostUid={room?.hostUid}
+        user={user}
+        partner={partner}
+        isCancelled={isCancelled}
+        onCancelRoom={cancelRoom}
+        onExit={onExit}
+      />
+    );
+  }
 
   if (!state) return null;
 
   const pA = room?.playerIds[0] || p1Uid;
   const pB = room?.playerIds[1] || p2Uid;
+  const nameA = pA === user.uid ? p1Name : p2Name;
+  const nameB = pB === user.uid ? p1Name : p2Name;
+
   const prompt = HEART_CONNECTION_PROMPTS[Math.min(state.roundIndex, HEART_CONNECTION_PROMPTS.length - 1)];
   const roundAns = state.answers[prompt.id] || {};
   const actorUid = mode === 'online' ? user.uid : localSubTurn === 'p1' ? pA : pB;
@@ -68,23 +99,43 @@ export const HeartConnectionGame: React.FC<Props> = ({
   const handleSelect = async (opt: string) => {
     if (bothDone || roundAns[actorUid]) return;
     audioEngine.playTap();
-    const nextRound = { ...roundAns, [actorUid]: opt };
-    await pushState({
-      gameState: { ...state, answers: { ...state.answers, [prompt.id]: nextRound } },
+    let switchLocal = false;
+
+    await transactState((latest, latestRoom) => {
+      if (latestRoom && latestRoom.status !== 'playing') return null;
+      const a = latestRoom?.playerIds[0] || pA;
+      const b = latestRoom?.playerIds[1] || pB;
+      const curPrompt = HEART_CONNECTION_PROMPTS[Math.min(latest.roundIndex, HEART_CONNECTION_PROMPTS.length - 1)];
+      const curRound = latest.answers[curPrompt.id] || {};
+      if (curRound[actorUid] || (curRound[a] && curRound[b])) return null;
+
+      const nextRound = { ...curRound, [actorUid]: opt };
+      if (mode === 'same_device' && !(nextRound[a] && nextRound[b])) {
+        switchLocal = true;
+      }
+      return {
+        gameState: {
+          ...latest,
+          answers: { ...latest.answers, [curPrompt.id]: nextRound },
+        },
+      };
     });
-    if (mode === 'same_device' && !(nextRound[pA] && nextRound[pB])) {
+
+    if (switchLocal) {
       setLocalSubTurn((t) => (t === 'p1' ? 'p2' : 'p1'));
     }
   };
 
   const handleNext = async () => {
     setLocalSubTurn('p1');
-    const next = state.roundIndex + 1;
-    if (next >= HEART_CONNECTION_PROMPTS.length) {
-      await pushState({ status: 'finished', winnerUid: 'tie', gameState: state });
-    } else {
-      await pushState({ gameState: { ...state, roundIndex: next } });
-    }
+    await transactState((latest) => {
+      const next = latest.roundIndex + 1;
+      if (next <= state.roundIndex) return null;
+      if (next >= HEART_CONNECTION_PROMPTS.length) {
+        return { status: 'finished', winnerUid: 'tie', gameState: latest };
+      }
+      return { gameState: { ...latest, roundIndex: next } };
+    });
   };
 
   const pct = Math.round((sameCount / HEART_CONNECTION_PROMPTS.length) * 100);
@@ -137,7 +188,7 @@ export const HeartConnectionGame: React.FC<Props> = ({
           <p className="text-xs font-semibold text-[#A33A5C] mb-2">
             {prompt.category}
             {mode === 'same_device' && !bothDone && (
-              <span> · Giliran {localSubTurn === 'p1' ? p1Name : p2Name}</span>
+              <span> · Giliran {localSubTurn === 'p1' ? nameA : nameB}</span>
             )}
           </p>
           <h3 className="font-display font-bold text-xl text-[#2B2130] mb-5">{prompt.question}</h3>
@@ -164,7 +215,7 @@ export const HeartConnectionGame: React.FC<Props> = ({
                   <span className="font-medium text-sm text-[#2B2130]">{opt}</span>
                   {bothDone && (
                     <span className="text-xs font-semibold text-[#6E5F74] shrink-0">
-                      {[pAPick ? p1Name : null, pBPick ? p2Name : null].filter(Boolean).join(' & ')}
+                      {[pAPick ? nameA : null, pBPick ? nameB : null].filter(Boolean).join(' & ')}
                     </span>
                   )}
                 </button>
